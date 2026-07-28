@@ -41,7 +41,7 @@ namespace Mtf.Network.UnitTest.Services
             var client2Received = new TaskCompletionSource<bool>();
 
             var serverCiphers = CreateCiphers(serverCipherType, serverArgs);
-            var server = new Server(ipAddress: IPAddress.Parse("192.168.0.58"), ciphers: serverCiphers);
+            var server = new Server(ipAddress: IPAddress.Loopback, ciphers: serverCiphers);
             Client client1 = null;
             Client client2 = null;
 

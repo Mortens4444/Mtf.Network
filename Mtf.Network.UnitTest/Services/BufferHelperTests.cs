@@ -15,11 +15,11 @@ namespace Mtf.Network.UnitTest.Services
 
             var value = BufferHelper.GetNextInt(buffer, ref start);
 
-            Assert.Multiple(() =>
+            Assert.Multiple((TestDelegate)(() =>
             {
                 Assert.That(value, Is.EqualTo(1));
                 Assert.That(start, Is.EqualTo(4));
-            });
+            }));
         }
 
         [Test]
@@ -30,11 +30,11 @@ namespace Mtf.Network.UnitTest.Services
 
             var value = BufferHelper.GetNextLong(buffer, ref start);
 
-            Assert.Multiple(() =>
+            Assert.Multiple((TestDelegate)(() =>
             {
                 Assert.That(value, Is.EqualTo(1L));
                 Assert.That(start, Is.EqualTo(8));
-            });
+            }));
         }
 
         [Test]
@@ -43,7 +43,7 @@ namespace Mtf.Network.UnitTest.Services
             byte[] buffer = null;
             var start = 0;
 
-            Assert.Throws<ArgumentNullException>(() => BufferHelper.GetNextInt(buffer, ref start));
+            Assert.Throws<ArgumentNullException>((TestDelegate)(() => BufferHelper.GetNextInt(buffer, ref start)));
         }
 
         [Test]
@@ -52,7 +52,7 @@ namespace Mtf.Network.UnitTest.Services
             byte[] buffer = { 0x01, 0x00, 0x00, 0x00 };
             var start = 5;
 
-            Assert.Throws<ArgumentOutOfRangeException>(() => BufferHelper.GetNextInt(buffer, ref start));
+            Assert.Throws<ArgumentOutOfRangeException>((TestDelegate)(() => BufferHelper.GetNextInt(buffer, ref start)));
         }
 
         [Test]
@@ -61,7 +61,7 @@ namespace Mtf.Network.UnitTest.Services
             byte[] buffer = { 0x01, 0x00 };
             var start = 0;
 
-            Assert.Throws<ArgumentException>(() => BufferHelper.GetNextInt(buffer, ref start));
+            Assert.Throws<ArgumentException>((TestDelegate)(() => BufferHelper.GetNextInt(buffer, ref start)));
         }
     }
 }
