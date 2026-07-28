@@ -2,7 +2,9 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -27,7 +29,14 @@ namespace Mtf.Network.Services
             else
             {
                 var result = socket.BeginConnect(ip, port, null, null);
-                _ = result.AsyncWaitHandle.WaitOne(Constants.SocketConnectionTimeout, true);
+                var connected = result.AsyncWaitHandle.WaitOne(Constants.SocketConnectionTimeout, true);
+                if (!connected)
+                {
+                    socket.Close();
+                    throw new SocketException((int)SocketError.TimedOut);
+                }
+
+                socket.EndConnect(result);
             }
 
             return socket;

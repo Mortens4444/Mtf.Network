@@ -14,7 +14,6 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Threading;
-using System.Threading.Tasks;
 
 namespace Mtf.Network
 {
@@ -46,7 +45,7 @@ namespace Mtf.Network
             Stop();
             Initialize();
             CancellationTokenSource = new CancellationTokenSource();
-            _ = Task.Run(ListenerEngine, CancellationTokenSource.Token);
+            Socket.BeginAccept(AcceptCallback, null);
         }
 
         /// <summary>
@@ -94,13 +93,27 @@ namespace Mtf.Network
 
                 state.ReadFromSocket(ServerReadCallback);
             }
+            catch (ObjectDisposedException) when (CancellationTokenSource?.IsCancellationRequested ?? true)
+            {
+                // The listener was stopped while this accept was pending.
+            }
             catch (Exception ex)
             {
                 OnErrorOccurred(ex);
             }
             finally
             {
-                Socket.BeginAccept(AcceptCallback, null);
+                if (!(CancellationTokenSource?.IsCancellationRequested ?? true))
+                {
+                    try
+                    {
+                        Socket.BeginAccept(AcceptCallback, null);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // The listener was stopped while this accept was completing.
+                    }
+                }
             }
         }
 
@@ -166,9 +179,12 @@ namespace Mtf.Network
             }
             catch (ObjectDisposedException ex)
             {
-                Console.Error.WriteLine($"{nameof(Server)} {nameof(ServerReadCallback)} - Client {clientSocket?.RemoteEndPoint} socket was already disposed.");
                 ConnectedClients.TryRemove(clientSocket, out _);
-                OnErrorOccurred(ex);
+                if (!(CancellationTokenSource?.IsCancellationRequested ?? true))
+                {
+                    Console.Error.WriteLine($"{nameof(Server)} {nameof(ServerReadCallback)} - A client socket was already disposed.");
+                    OnErrorOccurred(ex);
+                }
             }
             catch (Exception ex) 
             {
@@ -176,31 +192,6 @@ namespace Mtf.Network
                 ConnectedClients.TryRemove(clientSocket, out _);
                 clientSocket.CloseSocket();
                 OnErrorOccurred(ex);
-            }
-        }
-
-        private void ListenerEngine()
-        {
-            while (!(CancellationTokenSource?.Token.IsCancellationRequested ?? true))
-            {
-                try
-                {
-                    if (Socket != null && Socket.Poll(10, SelectMode.SelectRead))
-                    {
-                        _ = Socket.BeginAccept(new AsyncCallback(AcceptCallback), Socket);
-                    }
-                }
-                catch (ObjectDisposedException ex)
-                {
-                    Console.Error.WriteLine($"{nameof(Server)} {nameof(ListenerEngine)} - Socket was disposed.");
-                    OnErrorOccurred(ex);
-                    break;
-                }
-                catch (Exception ex)
-                {
-                    Console.Error.WriteLine($"{nameof(Server)} {nameof(ListenerEngine)} - Unexpected error: {ex.Message}");
-                    OnErrorOccurred(ex);
-                }
             }
         }
 
