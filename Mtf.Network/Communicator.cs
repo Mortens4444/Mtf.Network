@@ -135,26 +135,35 @@ namespace Mtf.Network
             var messageToSend = TransformMessage(message, appendNewLine);
             return Encoding.GetBytes(messageToSend);
         }
-        public void SendAsymmetricCiphersPublicKeys()
+
+        public virtual void SendAsymmetricCiphersPublicKeys()
         {
-            //    foreach (var cipher in ciphers)
-            //    {
-            //        if (cipher is IAsymmetricCipher asymmetricCipher)
-            //        {
-            //            SendPublicKey(asymmetricCipher);
-            //        }
-            //    }
+            foreach (var cipher in MultiCipherEncryptionHandler.Ciphers)
+            {
+                if (cipher is IAsymmetricCipher asymmetricCipher)
+                {
+                    SendPublicKey(Socket, asymmetricCipher);
+                }
+            }
         }
 
-        //private void SendPublicKey(IAsymmetricCipher cipher)
-        //{
-        //    if (cipher == null)
-        //    {
-        //        throw new ArgumentNullException(nameof(cipher));
-        //    }
-        //    Send(Socket, Encoding.GetBytes(RsaCipher.RsaKeyHeader), false, false);
-        //    Send(Socket, cipher.PublicKey, true, false);
-        //}
+        protected void SendPublicKey(Socket targetSocket, IAsymmetricCipher cipher)
+        {
+            if (cipher == null)
+            {
+                throw new ArgumentNullException(nameof(cipher));
+            }
+
+            // Header and key travel in a single Send so the receiver always gets them as one
+            // message; sending them separately risks TCP splitting them across two reads.
+            var headerBytes = Encoding.GetBytes(cipher.Header);
+            var keyBytes = Encoding.GetBytes(Convert.ToBase64String(cipher.PublicKey));
+            var payload = new byte[headerBytes.Length + keyBytes.Length];
+            Buffer.BlockCopy(headerBytes, 0, payload, 0, headerBytes.Length);
+            Buffer.BlockCopy(keyBytes, 0, payload, headerBytes.Length, keyBytes.Length);
+
+            Send(targetSocket, payload, false, false);
+        }
 
         public override string ToString()
         {

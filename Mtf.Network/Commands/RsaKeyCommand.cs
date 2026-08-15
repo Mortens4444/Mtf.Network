@@ -3,6 +3,7 @@ using Mtf.Cryptography.Converters;
 using Mtf.Network.Interfaces;
 using System;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 
 namespace Mtf.Network.Commands
 {
@@ -12,12 +13,22 @@ namespace Mtf.Network.Commands
 
         public void Execute(string message, Socket client, IServer server)
         {
-            var base64 = message.Substring(RsaCipher.RsaKeyHeader.Length).Trim();
-            var keyBytes = Convert.FromBase64String(base64);
-            var rsaParams = RsaParametersConverter.ToRSAParameters(keyBytes);
+            var rsaParams = ParsePublicKey(message);
             server.ClientPublicKeys[client] = rsaParams;
 
+            if (server is Communicator communicator)
+            {
+                communicator.MultiCipherEncryptionHandler.SetPeerEncryptionKey(RsaCipher.RsaKeyHeader, new RsaCipher(rsaParams, true));
+            }
+
             server.SendAsymmetricCiphersPublicKeys();
+        }
+
+        internal static RSAParameters ParsePublicKey(string message)
+        {
+            var base64 = message.Substring(RsaCipher.RsaKeyHeader.Length).Trim();
+            var keyBytes = Convert.FromBase64String(base64);
+            return RsaParametersConverter.ToRSAParameters(keyBytes);
         }
     }
 }

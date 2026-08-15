@@ -44,8 +44,10 @@ namespace Mtf.Network
         {
             Stop();
             Initialize();
-            CancellationTokenSource = new CancellationTokenSource();
-            Socket.BeginAccept(AcceptCallback, null);
+            var cts = new CancellationTokenSource();
+            CancellationTokenSource = cts;
+            var socket = Socket;
+            socket.BeginAccept(ar => AcceptCallback(ar, socket, cts), null);
         }
 
         /// <summary>
@@ -55,6 +57,20 @@ namespace Mtf.Network
         {
             CancellationTokenSource?.Cancel();
             Socket.CloseSocket();
+        }
+
+        public override void SendAsymmetricCiphersPublicKeys()
+        {
+            foreach (var cipher in MultiCipherEncryptionHandler.Ciphers)
+            {
+                if (cipher is IAsymmetricCipher asymmetricCipher)
+                {
+                    foreach (var clientSocket in ConnectedClients.Keys.ToList())
+                    {
+                        SendPublicKey(clientSocket, asymmetricCipher);
+                    }
+                }
+            }
         }
 
         public override bool Equals(object obj)
@@ -78,11 +94,11 @@ namespace Mtf.Network
             SocketConfigurator.SetBufferSize(Socket);
         }
 
-        private void AcceptCallback(IAsyncResult ar)
+        private void AcceptCallback(IAsyncResult ar, Socket socket, CancellationTokenSource cts)
         {
             try
             {
-                var clientSocket = Socket.EndAccept(ar);
+                var clientSocket = socket.EndAccept(ar);
 
                 var state = new StateObject
                 {
@@ -91,33 +107,32 @@ namespace Mtf.Network
 
                 ConnectedClients.TryAdd(clientSocket, clientSocket.RemoteEndPoint.ToString());
 
-                state.ReadFromSocket(ServerReadCallback);
+                state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
             }
-            catch (ObjectDisposedException) when (CancellationTokenSource?.IsCancellationRequested ?? true)
+            catch (ObjectDisposedException) when (cts.IsCancellationRequested)
             {
-                // The listener was stopped while this accept was pending.
+                // This generation's listener was stopped while an accept was pending; do not re-arm.
+                return;
             }
             catch (Exception ex)
             {
                 OnErrorOccurred(ex);
             }
-            finally
+
+            if (!cts.IsCancellationRequested)
             {
-                if (!(CancellationTokenSource?.IsCancellationRequested ?? true))
+                try
                 {
-                    try
-                    {
-                        Socket.BeginAccept(AcceptCallback, null);
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        // The listener was stopped while this accept was completing.
-                    }
+                    socket.BeginAccept(nextAr => AcceptCallback(nextAr, socket, cts), null);
+                }
+                catch (Exception ex)
+                {
+                    OnErrorOccurred(ex);
                 }
             }
         }
 
-        private void ServerReadCallback(IAsyncResult ar)
+        private void ServerReadCallback(IAsyncResult ar, CancellationTokenSource cts)
         {
             if (ar == null)
             {
@@ -146,12 +161,13 @@ namespace Mtf.Network
                             if (command.CanHandle(message))
                             {
                                 command.Execute(message, clientSocket, this);
+                                state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
                                 return;
                             }
                         }
 
                         OnDataArrived(clientSocket, bytes);
-                        state.ReadFromSocket(ServerReadCallback);
+                        state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
                     }
                     else
                     {
@@ -180,7 +196,7 @@ namespace Mtf.Network
             catch (ObjectDisposedException ex)
             {
                 ConnectedClients.TryRemove(clientSocket, out _);
-                if (!(CancellationTokenSource?.IsCancellationRequested ?? true))
+                if (!cts.IsCancellationRequested)
                 {
                     Console.Error.WriteLine($"{nameof(Server)} {nameof(ServerReadCallback)} - A client socket was already disposed.");
                     OnErrorOccurred(ex);

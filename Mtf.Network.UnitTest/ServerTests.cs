@@ -1,0 +1,196 @@
+using NUnit.Framework;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+
+namespace Mtf.Network.UnitTest
+{
+    [TestFixture]
+    public class ServerTests
+    {
+        [Test]
+        public void Stop_BeforeStart_DoesNotThrow()
+        {
+            using (var server = new Server())
+            {
+                Assert.DoesNotThrow((TestDelegate)(() => server.Stop()));
+            }
+        }
+
+        [Test]
+        public void Equals_ComparesByListenerPort()
+        {
+            // Equals only compares ListenerPortOfServer, which the constructor already sets - no
+            // need to actually bind a socket (and no exposure to ephemeral-port allocation races).
+            using (var server1 = new Server(listenerPort: 11111))
+            using (var server2 = new Server(listenerPort: 22222))
+            using (var server3 = new Server(listenerPort: 11111))
+            {
+                Assert.That(server1.Equals(server2), Is.False);
+                Assert.That(server1.Equals(server3), Is.True);
+                Assert.That(server1.Equals(server1), Is.True);
+                Assert.That(server1.Equals("not a server"), Is.False);
+            }
+        }
+
+        [Test]
+        public void GetHashCode_DoesNotThrow()
+        {
+            using (var server = new Server())
+            {
+                Assert.DoesNotThrow((TestDelegate)(() => server.GetHashCode()));
+            }
+        }
+
+        [Test]
+        public void SendMessageToClient_SendsToSpecificSocket()
+        {
+            // Server.ListenerPortOfServer resolves to the real bound port only after Start(), so the
+            // client (which captures it via the Client(Server) constructor overload) must be created
+            // after that, not before.
+            using (var server = new Server(ipAddress: IPAddress.Loopback))
+            {
+                server.Start();
+                using (var client = new Client(server))
+                using (var received = new ManualResetEventSlim(false))
+                {
+                    byte[] receivedData = null;
+                    client.DataArrived += (s, e) =>
+                    {
+                        receivedData = e.Data;
+                        received.Set();
+                    };
+
+                    client.Connect();
+
+                    SpinWait.SpinUntil(() => server.ConnectedClients.Count > 0, 5000);
+                    var clientSocket = new System.Collections.Generic.List<Socket>(server.ConnectedClients.Keys)[0];
+
+                    var result = server.SendMessageToClient(clientSocket, "hello");
+
+                    Assert.That(result, Is.True);
+                    Assert.That(received.Wait(5000), Is.True);
+                    Assert.That(Encoding.UTF8.GetString(receivedData), Is.EqualTo("hello"));
+                }
+                server.Stop();
+            }
+        }
+
+        [Test]
+        public void SendBytesInChunksToAllClients_SplitsDataAcrossMultipleSends()
+        {
+            using (var server = new Server(ipAddress: IPAddress.Loopback))
+            {
+                server.Start();
+                using (var client = new Client(server))
+                {
+                    // Each chunk is sent with appendNewLine, as a separate Send() call from the next
+                    // chunk's; TCP does not preserve those call boundaries on the wire, so accumulate by
+                    // total byte count instead of by DataArrived firing count (which is nondeterministic).
+                    var accumulated = new System.Collections.Generic.List<byte>();
+                    const string expectedOnWire = "01234567\r\n89ABCDEF\r\n";
+                    using (var allReceived = new ManualResetEventSlim(false))
+                    {
+                        client.DataArrived += (s, e) =>
+                        {
+                            lock (accumulated)
+                            {
+                                accumulated.AddRange(e.Data);
+                                if (accumulated.Count >= expectedOnWire.Length)
+                                {
+                                    allReceived.Set();
+                                }
+                            }
+                        };
+
+                        client.Connect();
+                        SpinWait.SpinUntil(() => server.ConnectedClients.Count > 0, 5000);
+
+                        // SendBufferSize is large (Constants.MaxBufferSize by default via SetBufferSize),
+                        // so force a small buffer to guarantee the data splits into multiple chunks.
+                        server.Socket.SendBufferSize = 8;
+                        var data = Encoding.UTF8.GetBytes("0123456789ABCDEF");
+
+                        var result = server.SendBytesInChunksToAllClients(data);
+
+                        Assert.That(result, Is.True);
+                        Assert.That(allReceived.Wait(5000), Is.True);
+                    }
+
+                    Assert.That(Encoding.UTF8.GetString(accumulated.ToArray()), Is.EqualTo(expectedOnWire));
+                }
+                server.Stop();
+            }
+        }
+
+        [Test]
+        public void SendBytesInChunksToAllClients_ReturnsFalse_WhenDataIsNull()
+        {
+            using (var server = new Server())
+            {
+                Assert.That(server.SendBytesInChunksToAllClients(null), Is.False);
+            }
+        }
+
+        [Test]
+        public void SendBytesInChunksToAllClients_WithHeaderAndData_SendsBothPayloads()
+        {
+            using (var server = new Server(ipAddress: IPAddress.Loopback))
+            {
+                server.Start();
+                using (var client = new Client(server))
+                {
+                    var accumulated = new System.Collections.Generic.List<byte>();
+                    const string expectedOnWire = "HDR\r\nBODY\r\n";
+                    using (var allReceived = new ManualResetEventSlim(false))
+                    {
+                        client.DataArrived += (s, e) =>
+                        {
+                            lock (accumulated)
+                            {
+                                accumulated.AddRange(e.Data);
+                                if (accumulated.Count >= expectedOnWire.Length)
+                                {
+                                    allReceived.Set();
+                                }
+                            }
+                        };
+
+                        client.Connect();
+                        SpinWait.SpinUntil(() => server.ConnectedClients.Count > 0, 5000);
+
+                        var header = Encoding.UTF8.GetBytes("HDR");
+                        var data = Encoding.UTF8.GetBytes("BODY");
+
+                        server.SendBytesInChunksToAllClients(header, data);
+
+                        Assert.That(allReceived.Wait(5000), Is.True);
+                    }
+
+                    Assert.That(Encoding.UTF8.GetString(accumulated.ToArray()), Is.EqualTo(expectedOnWire));
+                }
+                server.Stop();
+            }
+        }
+
+        [Test]
+        public void ServerReadCallback_ClientDisconnectsGracefully_RemovesFromConnectedClients()
+        {
+            using (var server = new Server(ipAddress: IPAddress.Loopback))
+            {
+                server.Start();
+                using (var client = new Client(server))
+                {
+                    client.Connect();
+                    SpinWait.SpinUntil(() => server.ConnectedClients.Count > 0, 5000);
+
+                    client.Disconnect();
+
+                    Assert.That(SpinWait.SpinUntil(() => server.ConnectedClients.Count == 0, 5000), Is.True);
+                }
+                server.Stop();
+            }
+        }
+    }
+}

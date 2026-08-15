@@ -1,7 +1,10 @@
-﻿using Mtf.Cryptography.Interfaces;
+﻿using Mtf.Cryptography.AsymmetricCiphers;
+using Mtf.Cryptography.Interfaces;
 using Mtf.Extensions;
+using Mtf.Network.Commands;
 using Mtf.Network.Services;
 using System;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -12,6 +15,7 @@ namespace Mtf.Network
     public class Client : Communicator
     {
         private Task receiverTask;
+        private readonly ManualResetEventSlim peerKeyExchangeCompleted = new ManualResetEventSlim(true);
 
         public Client(Server server, AddressFamily addressFamily = AddressFamily.InterNetwork,
             SocketType socketType = SocketType.Stream,
@@ -42,12 +46,25 @@ namespace Mtf.Network
         {
             if (!Socket.Connected)
             {
+                var hasAsymmetricCipher = MultiCipherEncryptionHandler.Ciphers.Any(c => c is IAsymmetricCipher);
+                if (hasAsymmetricCipher)
+                {
+                    peerKeyExchangeCompleted.Reset();
+                }
+
                 CancellationTokenSource = new CancellationTokenSource();
                 Socket.Connect(ServerHostnameOrIPAddress, ListenerPortOfServer, Timeout, NetUtils.GetLocalIPAddresses);
 
-                //SendAsymmetricCiphersPublicKeys();
-
                 receiverTask = Task.Run(Receiver, CancellationTokenSource.Token);
+
+                SendAsymmetricCiphersPublicKeys();
+
+                // Don't let the caller send data until the server's public key has been received;
+                // otherwise the very first message could still be encrypted with our own key.
+                if (hasAsymmetricCipher)
+                {
+                    peerKeyExchangeCompleted.Wait(Timeout);
+                }
             }
         }
 
@@ -66,6 +83,7 @@ namespace Mtf.Network
                 var disposeTask = Task.WhenAny(receiverTask, Task.Delay(Constants.DisposeTimeout));
                 disposeTask.Wait();
             }
+            peerKeyExchangeCompleted.Dispose();
             base.DisposeManagedResources();
         }
 
@@ -99,7 +117,18 @@ namespace Mtf.Network
                     {
                         var receivedData = new byte[num];
                         Array.Copy(receiveBuffer, receivedData, num);
-                        OnDataArrived(Socket, receivedData);
+
+                        var message = Encoding.GetString(receivedData);
+                        if (message.StartsWith(RsaCipher.RsaKeyHeader, StringComparison.InvariantCulture))
+                        {
+                            var rsaParams = RsaKeyCommand.ParsePublicKey(message);
+                            MultiCipherEncryptionHandler.SetPeerEncryptionKey(RsaCipher.RsaKeyHeader, new RsaCipher(rsaParams, true));
+                            peerKeyExchangeCompleted.Set();
+                        }
+                        else
+                        {
+                            OnDataArrived(Socket, receivedData);
+                        }
                     }
                 }
                 catch (SocketException ex)

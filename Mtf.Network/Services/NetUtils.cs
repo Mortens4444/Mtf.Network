@@ -36,7 +36,15 @@ namespace Mtf.Network.Services
                     throw new SocketException((int)SocketError.TimedOut);
                 }
 
-                socket.EndConnect(result);
+                try
+                {
+                    socket.EndConnect(result);
+                }
+                catch
+                {
+                    socket.Close();
+                    throw;
+                }
             }
 
             return socket;

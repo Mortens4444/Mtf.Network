@@ -1,20 +1,21 @@
-﻿using Mtf.Cryptography.AsymmetricCiphers;
 using Mtf.Cryptography.Interfaces;
 using Mtf.Network.Interfaces;
 using System;
-using System.Net.Sockets;
-using System.Text;
 
 namespace Mtf.Network
 {
     public class MultiCipherEncryptionHandler : IEncryptionHandler
     {
-        private readonly ICipher[] ciphers;
+        private readonly ICipher[] decryptCiphers;
+        private readonly ICipher[] encryptCiphers;
 
         public MultiCipherEncryptionHandler(ICipher[] ciphers)
         {
-            this.ciphers = ciphers ?? Array.Empty<ICipher>();
+            decryptCiphers = ciphers ?? Array.Empty<ICipher>();
+            encryptCiphers = (ICipher[])decryptCiphers.Clone();
         }
+
+        public ICipher[] Ciphers => decryptCiphers;
 
         public byte[] Transform(byte[] data, bool encrypt)
         {
@@ -32,7 +33,7 @@ namespace Mtf.Network
                 return data;
             }
 
-            foreach (var cipher in ciphers)
+            foreach (var cipher in encryptCiphers)
             {
                 data = cipher.Encrypt(data);
             }
@@ -50,11 +51,32 @@ namespace Mtf.Network
                 return data;
             }
 
-            for (int i = ciphers.Length - 1; i >= 0; i--)
+            for (int i = decryptCiphers.Length - 1; i >= 0; i--)
             {
-                data = ciphers[i].Decrypt(data);
+                data = decryptCiphers[i].Decrypt(data);
             }
             return data;
+        }
+
+        // Asymmetric ciphers must encrypt with the peer's public key so the peer can decrypt with
+        // its own private key; this replaces this side's own-keyed instance once that key arrives.
+        public bool SetPeerEncryptionKey(string header, ICipher encryptOnlyCipher)
+        {
+            if (encryptOnlyCipher == null)
+            {
+                throw new ArgumentNullException(nameof(encryptOnlyCipher));
+            }
+
+            var found = false;
+            for (int i = 0; i < encryptCiphers.Length; i++)
+            {
+                if (encryptCiphers[i] is IAsymmetricCipher asymmetricCipher && asymmetricCipher.Header == header)
+                {
+                    encryptCiphers[i] = encryptOnlyCipher;
+                    found = true;
+                }
+            }
+            return found;
         }
     }
 }
