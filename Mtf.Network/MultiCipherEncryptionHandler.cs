@@ -1,6 +1,7 @@
 using Mtf.Cryptography.Interfaces;
 using Mtf.Network.Interfaces;
 using System;
+using System.Collections.Generic;
 
 namespace Mtf.Network
 {
@@ -11,11 +12,15 @@ namespace Mtf.Network
 
         public MultiCipherEncryptionHandler(ICipher[] ciphers)
         {
-            decryptCiphers = ciphers ?? Array.Empty<ICipher>();
-            encryptCiphers = (ICipher[])decryptCiphers.Clone();
+            // Both arrays are fresh ICipher[] copies: the caller's array may be a covariant one (e.g. an
+            // RsaCipher-derived[]) that rejects storing a plain RsaCipher, and later writes to it must not
+            // change what this handler encrypts or decrypts with.
+            decryptCiphers = Copy(ciphers ?? Array.Empty<ICipher>());
+            encryptCiphers = Copy(decryptCiphers);
+            Ciphers = Array.AsReadOnly(decryptCiphers);
         }
 
-        public ICipher[] Ciphers => decryptCiphers;
+        public IReadOnlyList<ICipher> Ciphers { get; }
 
         public byte[] Transform(byte[] data, bool encrypt)
         {
@@ -77,6 +82,13 @@ namespace Mtf.Network
                 }
             }
             return found;
+        }
+
+        private static ICipher[] Copy(ICipher[] source)
+        {
+            var copy = new ICipher[source.Length];
+            Array.Copy(source, copy, source.Length);
+            return copy;
         }
     }
 }
