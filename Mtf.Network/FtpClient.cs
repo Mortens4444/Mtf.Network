@@ -172,7 +172,7 @@ namespace Mtf.Network
         /// <returns>The task representing the process.</returns>
         public Task GetModificationDate(string file)
         {
-            return Send($"MDTM  {file}\r\n");
+            return Send($"MDTM {file}\r\n");
         }
 
         /// <summary>

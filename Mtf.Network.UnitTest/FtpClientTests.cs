@@ -151,7 +151,7 @@ namespace Mtf.Network.UnitTest
         public void GetModificationDate_SendsMdtmCommand()
         {
             client.GetModificationDate("file.txt").GetAwaiter().GetResult();
-            Assert.That(server.ReceiveText(), Is.EqualTo("MDTM  file.txt\r\n"));
+            Assert.That(server.ReceiveText(), Is.EqualTo("MDTM file.txt\r\n"));
         }
 
         [Test]
