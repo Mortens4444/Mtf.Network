@@ -4,6 +4,7 @@ using Mtf.Extensions;
 using Mtf.Network.Commands;
 using Mtf.Network.Services;
 using System;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -16,7 +17,10 @@ namespace Mtf.Network
     {
         private Task receiverTask;
         private readonly ManualResetEventSlim peerKeyExchangeCompleted = new ManualResetEventSlim(true);
+        private const int MaxPeerKeyFrameLength = 64 * 1024;
+
         private volatile bool awaitingPeerKey;
+        private byte[] pendingPeerKeyFrame;
 
         public Client(Server server, AddressFamily addressFamily = AddressFamily.InterNetwork,
             SocketType socketType = SocketType.Stream,
@@ -50,6 +54,7 @@ namespace Mtf.Network
                 var hasAsymmetricCipher = MultiCipherEncryptionHandler.Ciphers.Any(c => c is IAsymmetricCipher);
                 if (hasAsymmetricCipher)
                 {
+                    pendingPeerKeyFrame = null;
                     awaitingPeerKey = true;
                     peerKeyExchangeCompleted.Reset();
                 }
@@ -126,14 +131,12 @@ namespace Mtf.Network
 
                         // Only a client that sent its own key expects one back; anything else is plain data,
                         // even if it happens to start with the key header.
-                        if (awaitingPeerKey && StartsWith(receivedData, Encoding.GetBytes(RsaCipher.RsaKeyHeader)))
+                        if (awaitingPeerKey)
                         {
-                            var rsaParams = RsaKeyCommand.ParsePublicKey(Encoding.GetString(receivedData));
-                            MultiCipherEncryptionHandler.SetPeerPublicKey(RsaCipher.RsaKeyHeader, rsaParams);
-                            awaitingPeerKey = false;
-                            peerKeyExchangeCompleted.Set();
+                            receivedData = ReadPeerKeyFrame(receivedData);
                         }
-                        else
+
+                        if (receivedData.Length > 0)
                         {
                             OnDataArrived(socket, receivedData);
                         }
@@ -157,21 +160,84 @@ namespace Mtf.Network
             }
         }
 
-        private static bool StartsWith(byte[] data, byte[] prefix)
+        /// <summary>
+        /// Collects the server's key frame, which TCP may split across reads or join with the data after it.
+        /// Returns the received bytes that are not part of the frame.
+        /// </summary>
+        private byte[] ReadPeerKeyFrame(byte[] data)
         {
-            if (data.Length < prefix.Length)
+            var buffer = pendingPeerKeyFrame == null ? data : Concat(pendingPeerKeyFrame, data);
+            pendingPeerKeyFrame = null;
+
+            var header = Encoding.GetBytes(RsaCipher.RsaKeyHeader);
+            if (!Matches(buffer, 0, header, Math.Min(header.Length, buffer.Length)))
             {
-                return false;
+                return buffer;
             }
 
-            for (var i = 0; i < prefix.Length; i++)
+            var terminator = Encoding.GetBytes(RsaKeyCommand.KeyTerminator);
+            var end = IndexOf(buffer, terminator, header.Length);
+            if (end < 0)
             {
-                if (data[i] != prefix[i])
+                if (buffer.Length <= MaxPeerKeyFrameLength)
+                {
+                    pendingPeerKeyFrame = buffer;
+                    return Array.Empty<byte>();
+                }
+
+                awaitingPeerKey = false;
+                OnErrorOccurred(new InvalidDataException($"The server's public key frame is longer than {MaxPeerKeyFrameLength} bytes."));
+                return Array.Empty<byte>();
+            }
+
+            try
+            {
+                var rsaParams = RsaKeyCommand.ParsePublicKey(Encoding.GetString(buffer, 0, end));
+                MultiCipherEncryptionHandler.SetPeerPublicKey(RsaCipher.RsaKeyHeader, rsaParams);
+                peerKeyExchangeCompleted.Set();
+            }
+            catch (Exception ex) when (ex is FormatException || ex is ArgumentException || ex is IOException)
+            {
+                OnErrorOccurred(ex);
+            }
+            awaitingPeerKey = false;
+
+            var restStart = end + terminator.Length;
+            var rest = new byte[buffer.Length - restStart];
+            Array.Copy(buffer, restStart, rest, 0, rest.Length);
+            return rest;
+        }
+
+        private static byte[] Concat(byte[] first, byte[] second)
+        {
+            var result = new byte[first.Length + second.Length];
+            Buffer.BlockCopy(first, 0, result, 0, first.Length);
+            Buffer.BlockCopy(second, 0, result, first.Length, second.Length);
+            return result;
+        }
+
+        private static bool Matches(byte[] data, int offset, byte[] value, int length)
+        {
+            for (var i = 0; i < length; i++)
+            {
+                if (data[offset + i] != value[i])
                 {
                     return false;
                 }
             }
             return true;
+        }
+
+        private static int IndexOf(byte[] data, byte[] value, int startIndex)
+        {
+            for (var i = startIndex; i <= data.Length - value.Length; i++)
+            {
+                if (Matches(data, i, value, value.Length))
+                {
+                    return i;
+                }
+            }
+            return Constants.NotFound;
         }
     }
 }

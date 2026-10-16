@@ -31,15 +31,26 @@ namespace Mtf.Network.UnitTest.TestHelpers
 
         public string ReceiveText(int timeoutMs = 5000)
         {
+            return Encoding.UTF8.GetString(ReceiveBytes(timeoutMs));
+        }
+
+        public byte[] ReceiveBytes(int timeoutMs = 5000)
+        {
             acceptedSocket.ReceiveTimeout = timeoutMs;
             var buffer = new byte[8192];
             var read = acceptedSocket.Receive(buffer);
-            return Encoding.UTF8.GetString(buffer, 0, read);
+            var result = new byte[read];
+            Array.Copy(buffer, result, read);
+            return result;
         }
 
         public void Send(string text)
         {
-            var bytes = Encoding.UTF8.GetBytes(text);
+            Send(Encoding.UTF8.GetBytes(text));
+        }
+
+        public void Send(byte[] bytes)
+        {
             acceptedSocket.Send(bytes);
         }
 

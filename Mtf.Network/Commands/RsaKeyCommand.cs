@@ -9,6 +9,12 @@ namespace Mtf.Network.Commands
 {
     public class RsaKeyCommand : ICommand
     {
+        /// <summary>
+        /// Ends a public key frame ("RSA key:" + Base64 key + terminator), because TCP may split the frame
+        /// across reads or join it with the data that follows it.
+        /// </summary>
+        internal const string KeyTerminator = "\n";
+
         public bool CanHandle(string message) => message?.StartsWith(RsaCipher.RsaKeyHeader, StringComparison.InvariantCulture) ?? false;
 
         public void Execute(string message, Socket client, IServer server)
@@ -32,7 +38,9 @@ namespace Mtf.Network.Commands
 
         internal static RSAParameters ParsePublicKey(string message)
         {
-            var base64 = message.Substring(RsaCipher.RsaKeyHeader.Length).Trim();
+            var key = message.Substring(RsaCipher.RsaKeyHeader.Length);
+            var end = key.IndexOf(KeyTerminator, StringComparison.Ordinal);
+            var base64 = (end < 0 ? key : key.Substring(0, end)).Trim();
             var keyBytes = Convert.FromBase64String(base64);
             return RsaParametersConverter.ToRSAParameters(keyBytes);
         }

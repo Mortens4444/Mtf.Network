@@ -1,6 +1,7 @@
 ﻿using Microsoft.Extensions.Logging;
 using Mtf.Cryptography.Interfaces;
 using Mtf.Extensions;
+using Mtf.Network.Commands;
 using Mtf.Network.EventArg;
 using Mtf.Network.Interfaces;
 using Mtf.Network.Services;
@@ -165,10 +166,9 @@ namespace Mtf.Network
                 throw new ArgumentNullException(nameof(cipher));
             }
 
-            // Header and key travel in a single Send so the receiver always gets them as one
-            // message; sending them separately risks TCP splitting them across two reads.
+            // The receiver cannot rely on one Send arriving as one read, so the frame ends with a terminator.
             var headerBytes = Encoding.GetBytes(cipher.Header);
-            var keyBytes = Encoding.GetBytes(Convert.ToBase64String(cipher.PublicKey));
+            var keyBytes = Encoding.GetBytes(Convert.ToBase64String(cipher.PublicKey) + RsaKeyCommand.KeyTerminator);
             var payload = new byte[headerBytes.Length + keyBytes.Length];
             Buffer.BlockCopy(headerBytes, 0, payload, 0, headerBytes.Length);
             Buffer.BlockCopy(keyBytes, 0, payload, headerBytes.Length, keyBytes.Length);

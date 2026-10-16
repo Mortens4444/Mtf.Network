@@ -1,9 +1,13 @@
+using Mtf.Cryptography.AsymmetricCiphers;
+using Mtf.Cryptography.Interfaces;
 using Mtf.Network.UnitTest.TestHelpers;
 using NUnit.Framework;
 using NUnit.Framework.Constraints;
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,6 +20,73 @@ namespace Mtf.Network.UnitTest
         private static Task GetReceiverTask(Client client)
         {
             return (Task)typeof(Client).GetField("receiverTask", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(client);
+        }
+
+        private static RSAParameters CreateKey()
+        {
+            using (var rsa = new RSACng(2048))
+            {
+                return rsa.ExportParameters(true);
+            }
+        }
+
+        private static byte[] CreateKeyFrame(RSAParameters key)
+        {
+            using (var cipher = new RsaCipher(key))
+            {
+                return Encoding.UTF8.GetBytes(RsaCipher.RsaKeyHeader + Convert.ToBase64String(cipher.PublicKey) + "\n");
+            }
+        }
+
+        [Test]
+        public void KeyFrame_JoinedWithFollowingData_DeliversTheData()
+        {
+            var clientKey = CreateKey();
+            using (var server = new FakeTcpServer())
+            using (var client = new Client("127.0.0.1", server.Port, ciphers: new ICipher[] { new RsaCipher(clientKey) }))
+            using (var toClient = new RsaCipher(clientKey))
+            using (var received = new ManualResetEventSlim(false))
+            {
+                string text = null;
+                client.DataArrived += (s, e) =>
+                {
+                    text = Encoding.UTF8.GetString(e.Data);
+                    received.Set();
+                };
+
+                var connectTask = Task.Run(() => client.Connect());
+                server.AcceptOne();
+                Assert.That(server.ReceiveText(), Does.StartWith(RsaCipher.RsaKeyHeader).And.EndWith("\n"));
+
+                server.Send(CreateKeyFrame(CreateKey()).Concat(toClient.Encrypt(Encoding.UTF8.GetBytes("hello"))).ToArray());
+
+                Assert.That(connectTask.Wait(5000), Is.True);
+                Assert.That(received.Wait(5000), Is.True);
+                Assert.That(text, Is.EqualTo("hello"));
+            }
+        }
+
+        [Test]
+        public void KeyFrame_SplitAcrossReads_IsReassembled()
+        {
+            var serverKey = CreateKey();
+            using (var server = new FakeTcpServer())
+            using (var client = new Client("127.0.0.1", server.Port, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }))
+            using (var serverCipher = new RsaCipher(serverKey))
+            {
+                var connectTask = Task.Run(() => client.Connect());
+                server.AcceptOne();
+                server.ReceiveText();
+
+                var frame = CreateKeyFrame(serverKey);
+                server.Send(frame.Take(20).ToArray());
+                Thread.Sleep(100);
+                server.Send(frame.Skip(20).ToArray());
+
+                Assert.That(connectTask.Wait(5000), Is.True);
+                Assert.That(client.Send("x"), Is.True);
+                Assert.That(Encoding.UTF8.GetString(serverCipher.Decrypt(server.ReceiveBytes())), Is.EqualTo("x"));
+            }
         }
 
         [Test]
