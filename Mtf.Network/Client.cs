@@ -170,10 +170,9 @@ namespace Mtf.Network
                         // even if it happens to start with the key header.
                         if (keyExchange != null && keyExchange.Awaiting)
                         {
-                            receivedData = ReadPeerKeyFrame(keyExchange, receivedData);
+                            ReadPeerKeyFrame(socket, keyExchange, receivedData);
                         }
-
-                        if (receivedData.Length > 0)
+                        else
                         {
                             OnDataArrived(socket, receivedData);
                         }
@@ -218,38 +217,49 @@ namespace Mtf.Network
         }
 
         /// <summary>
-        /// Collects the server's key frame, which TCP may split across reads or join with the data after it.
-        /// Returns the received bytes that are not part of the frame.
+        /// Picks the server's key frame out of the received bytes and passes everything else on as data. TCP may
+        /// split the frame across reads or join it with data the server sent before or after it (e.g. a
+        /// broadcast to all clients while this one was still connecting).
         /// </summary>
-        private byte[] ReadPeerKeyFrame(PeerKeyExchange keyExchange, byte[] data)
+        private void ReadPeerKeyFrame(Socket socket, PeerKeyExchange keyExchange, byte[] data)
         {
             var buffer = keyExchange.PendingFrame == null ? data : Concat(keyExchange.PendingFrame, data);
             keyExchange.PendingFrame = null;
 
             var header = Encoding.GetBytes(RsaCipher.RsaKeyHeader);
-            if (!Matches(buffer, 0, header, Math.Min(header.Length, buffer.Length)))
+            var start = IndexOf(buffer, header, 0);
+            if (start < 0)
             {
-                return buffer;
+                // The end of the buffer may be the beginning of a header that continues in the next read.
+                var dataLength = buffer.Length - PartialPrefixLength(buffer, header);
+                DeliverData(socket, buffer, 0, dataLength);
+                if (dataLength < buffer.Length)
+                {
+                    keyExchange.PendingFrame = Slice(buffer, dataLength, buffer.Length - dataLength);
+                }
+                return;
             }
 
+            DeliverData(socket, buffer, 0, start);
+
             var terminator = Encoding.GetBytes(RsaKeyCommand.KeyTerminator);
-            var end = IndexOf(buffer, terminator, header.Length);
+            var end = IndexOf(buffer, terminator, start + header.Length);
             if (end < 0)
             {
-                if (buffer.Length <= MaxPeerKeyFrameLength)
+                if (buffer.Length - start <= MaxPeerKeyFrameLength)
                 {
-                    keyExchange.PendingFrame = buffer;
-                    return Array.Empty<byte>();
+                    keyExchange.PendingFrame = Slice(buffer, start, buffer.Length - start);
+                    return;
                 }
 
                 OnErrorOccurred(new InvalidDataException($"The server's public key frame is longer than {MaxPeerKeyFrameLength} bytes."));
                 EndPeerKeyExchange(keyExchange, false);
-                return Array.Empty<byte>();
+                return;
             }
 
             try
             {
-                var rsaParams = RsaKeyCommand.ParsePublicKey(Encoding.GetString(buffer, 0, end));
+                var rsaParams = RsaKeyCommand.ParsePublicKey(Encoding.GetString(buffer, start, end - start));
                 MultiCipherEncryptionHandler.SetPeerPublicKey(RsaCipher.RsaKeyHeader, rsaParams);
                 EndPeerKeyExchange(keyExchange, true);
             }
@@ -260,9 +270,37 @@ namespace Mtf.Network
             }
 
             var restStart = end + terminator.Length;
-            var rest = new byte[buffer.Length - restStart];
-            Array.Copy(buffer, restStart, rest, 0, rest.Length);
-            return rest;
+            DeliverData(socket, buffer, restStart, buffer.Length - restStart);
+        }
+
+        private void DeliverData(Socket socket, byte[] buffer, int offset, int count)
+        {
+            if (count > 0)
+            {
+                OnDataArrived(socket, Slice(buffer, offset, count));
+            }
+        }
+
+        /// <summary>
+        /// Returns the length of the longest end of <paramref name="data"/> that is a beginning of <paramref name="value"/>.
+        /// </summary>
+        private static int PartialPrefixLength(byte[] data, byte[] value)
+        {
+            for (var length = Math.Min(value.Length - 1, data.Length); length > 0; length--)
+            {
+                if (Matches(data, data.Length - length, value, length))
+                {
+                    return length;
+                }
+            }
+            return 0;
+        }
+
+        private static byte[] Slice(byte[] data, int offset, int count)
+        {
+            var result = new byte[count];
+            Array.Copy(data, offset, result, 0, count);
+            return result;
         }
 
         private static byte[] Concat(byte[] first, byte[] second)

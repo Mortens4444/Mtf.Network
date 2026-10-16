@@ -68,6 +68,69 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
+        public void KeyFrame_AfterOtherDataInTheSameRead_IsFound()
+        {
+            var clientKey = CreateKey();
+            using (var server = new FakeTcpServer())
+            using (var client = new Client("127.0.0.1", server.Port, ciphers: new ICipher[] { new RsaCipher(clientKey) }))
+            using (var toClient = new RsaCipher(clientKey))
+            using (var received = new ManualResetEventSlim(false))
+            {
+                string text = null;
+                client.DataArrived += (s, e) =>
+                {
+                    text = Encoding.UTF8.GetString(e.Data);
+                    received.Set();
+                };
+
+                var connectTask = Task.Run(() => client.Connect());
+                server.AcceptOne();
+                server.ReceiveText();
+
+                server.Send(toClient.Encrypt(Encoding.UTF8.GetBytes("early")).Concat(CreateKeyFrame(CreateKey())).ToArray());
+
+                Assert.That(connectTask.Wait(5000), Is.True);
+                Assert.That(received.Wait(5000), Is.True);
+                Assert.That(text, Is.EqualTo("early"));
+            }
+        }
+
+        [Test]
+        public void KeyFrame_WithHeaderSplitAfterOtherData_IsReassembled()
+        {
+            var clientKey = CreateKey();
+            var serverKey = CreateKey();
+            using (var server = new FakeTcpServer())
+            using (var client = new Client("127.0.0.1", server.Port, ciphers: new ICipher[] { new RsaCipher(clientKey) }))
+            using (var toClient = new RsaCipher(clientKey))
+            using (var serverCipher = new RsaCipher(serverKey))
+            using (var received = new ManualResetEventSlim(false))
+            {
+                string text = null;
+                client.DataArrived += (s, e) =>
+                {
+                    text = Encoding.UTF8.GetString(e.Data);
+                    received.Set();
+                };
+
+                var connectTask = Task.Run(() => client.Connect());
+                server.AcceptOne();
+                server.ReceiveText();
+
+                var frame = CreateKeyFrame(serverKey);
+                server.Send(toClient.Encrypt(Encoding.UTF8.GetBytes("early")).Concat(frame.Take(5)).ToArray());
+                Thread.Sleep(100);
+                server.Send(frame.Skip(5).ToArray());
+
+                Assert.That(connectTask.Wait(5000), Is.True);
+                Assert.That(received.Wait(5000), Is.True);
+                Assert.That(text, Is.EqualTo("early"));
+                Assert.That(client.Send("x"), Is.True);
+                Assert.That(Encoding.UTF8.GetString(serverCipher.Decrypt(server.ReceiveBytes())), Is.EqualTo("x"));
+            }
+        }
+
+        [Test]
         public void KeyFrame_SplitAcrossReads_IsReassembled()
         {
             var serverKey = CreateKey();
