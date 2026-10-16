@@ -1,5 +1,6 @@
 using Mtf.Network.UnitTest.TestHelpers;
 using NUnit.Framework;
+using System.Drawing;
 using System.Threading;
 
 namespace Mtf.Network.UnitTest
@@ -120,7 +121,7 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
-        public void DataArrived_ScreenSizeMessage_DoesNotRaiseError()
+        public void DataArrived_ScreenSizeMessage_SetsScreenSize()
         {
             var server = new FakeTcpServer();
             var client = new VncClient("127.0.0.1", server.Port);
@@ -133,9 +134,10 @@ namespace Mtf.Network.UnitTest
                 server.AcceptOne();
                 server.ReceiveText();
 
-                server.Send("screensize");
-                Thread.Sleep(200);
+                // The exact reply VncServer sends to getscreensize.
+                server.Send("screensize:1920x1080");
 
+                Assert.That(SpinWait.SpinUntil(() => client.ScreenSize == new Size(1920, 1080), 5000), Is.True);
                 Assert.That(errorRaised, Is.False);
             }
             finally

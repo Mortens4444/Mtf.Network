@@ -1,6 +1,8 @@
 ﻿using Mtf.Network.Enums;
 using Mtf.Network.EventArg;
 using System;
+using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 
@@ -16,6 +18,11 @@ namespace Mtf.Network
 
         public event EventHandler<FrameArrivedEventArgs> FrameArrived;
         public event EventHandler<ExceptionEventArgs> ErrorOccurred;
+
+        /// <summary>
+        /// The server's primary screen size from its last screensize reply, or Size.Empty before that.
+        /// </summary>
+        public Size ScreenSize { get; private set; }
 
         public VncClient(string serverHost, ushort listenerPort)
         {
@@ -47,9 +54,9 @@ namespace Mtf.Network
                     videoCaptureClient.Start();
                 }
             }
-            else if (message == VncCommand.ScreenSize)
+            else if (TryParseScreenSize(message, out var screenSize))
             {
-
+                ScreenSize = screenSize;
             }
             else
             {
@@ -58,6 +65,28 @@ namespace Mtf.Network
                     $"Server sent an unexpected message: {message}";
                 OnErrorOccurred(new InvalidDataException(msg));
             }
+        }
+
+        // VncServer answers getscreensize with "screensize:<width>x<height>".
+        private static bool TryParseScreenSize(string message, out Size screenSize)
+        {
+            screenSize = Size.Empty;
+            var prefix = $"{VncCommand.ScreenSize}{VncCommand.Separator}";
+            if (!message.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var dimensions = message.Substring(prefix.Length).Split('x');
+            if (dimensions.Length != 2 ||
+                !Int32.TryParse(dimensions[0], NumberStyles.None, CultureInfo.InvariantCulture, out var width) ||
+                !Int32.TryParse(dimensions[1], NumberStyles.None, CultureInfo.InvariantCulture, out var height))
+            {
+                return false;
+            }
+
+            screenSize = new Size(width, height);
+            return true;
         }
 
         private void Client_ErrorOccurred(object sender, ExceptionEventArgs e)
