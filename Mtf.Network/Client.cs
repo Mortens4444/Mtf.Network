@@ -44,6 +44,13 @@ namespace Mtf.Network
 
         public int Timeout { get; set; } = Constants.SocketConnectionTimeout;
 
+        /// <summary>
+        /// Whether Connect() sends this client's asymmetric public key and waits for the server's.
+        /// Set it to false to talk to servers from Mtf.Network 2.0.17 or earlier, which stop reading from a
+        /// client after it sent a key; both sides then have to use the same key pair, as before.
+        /// </summary>
+        public bool ExchangeAsymmetricKeys { get; set; } = true;
+
         public string ServerHostnameOrIPAddress { get; set; }
 
         public int ListenerPortOfClient => ((IPEndPoint)Socket.LocalEndPoint)?.Port ?? Constants.NotFound;
@@ -55,8 +62,8 @@ namespace Mtf.Network
                 // A key received on a previous connection (possibly to another server) must not be reused.
                 MultiCipherEncryptionHandler.ResetPeerEncryptionKeys();
 
-                var hasAsymmetricCipher = MultiCipherEncryptionHandler.Ciphers.Any(c => c is IAsymmetricCipher);
-                if (hasAsymmetricCipher)
+                var exchangeKeys = ExchangeAsymmetricKeys && MultiCipherEncryptionHandler.Ciphers.Any(c => c is IAsymmetricCipher);
+                if (exchangeKeys)
                 {
                     pendingPeerKeyFrame = null;
                     peerKeyReceived = false;
@@ -71,12 +78,12 @@ namespace Mtf.Network
                 var cancellationToken = CancellationTokenSource.Token;
                 receiverTask = Task.Run(() => Receiver(socket, cancellationToken), cancellationToken);
 
-                SendAsymmetricCiphersPublicKeys();
-
                 // Don't let the caller send data until the server's public key has been received;
                 // otherwise every message would be encrypted with our own key, which the server cannot decrypt.
-                if (hasAsymmetricCipher)
+                if (exchangeKeys)
                 {
+                    SendAsymmetricCiphersPublicKeys();
+
                     var signaled = peerKeyExchangeCompleted.Wait(Timeout);
                     if (!peerKeyReceived)
                     {

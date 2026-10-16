@@ -122,6 +122,23 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
+        public void Connect_WithoutKeyExchange_SendsNoKeyAndEncryptsWithOwnKey()
+        {
+            var sharedKey = CreateKey();
+            using (var server = new FakeTcpServer())
+            using (var client = new Client("127.0.0.1", server.Port, ciphers: new ICipher[] { new RsaCipher(sharedKey) }) { ExchangeAsymmetricKeys = false })
+            using (var serverCipher = new RsaCipher(sharedKey))
+            {
+                client.Connect();
+                server.AcceptOne();
+
+                Assert.That(client.Send("x"), Is.True);
+
+                Assert.That(Encoding.UTF8.GetString(serverCipher.Decrypt(server.ReceiveBytes())), Is.EqualTo("x"));
+            }
+        }
+
+        [Test]
         public void Receiver_Stops_WhenPeerClosesGracefully()
         {
             var server = new FakeTcpServer();
