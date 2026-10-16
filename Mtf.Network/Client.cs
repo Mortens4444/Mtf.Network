@@ -116,10 +116,12 @@ namespace Mtf.Network
         {
             if (Socket.Connected)
             {
-                // Stop this connection's receiver: the socket is reused by the next Connect(), and the old
-                // receiver must not go on reading the new connection.
+                // Close the socket and start the next Connect() on a fresh one. Socket.Disconnect(true) would
+                // keep the local port, and reconnecting to the same server from it fails (WSAEADDRINUSE) while the
+                // old connection is in TIME_WAIT; it also blocked while a Receive() was pending.
                 CancellationTokenSource?.Cancel();
-                Socket.Disconnect(true);
+                Socket.CloseSocket();
+                CreateSocket();
             }
         }
 

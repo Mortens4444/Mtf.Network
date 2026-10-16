@@ -32,7 +32,7 @@ namespace Mtf.Network.UnitTest
         {
             using (var client = new SnmpClient("127.0.0.1", "public", 161))
             {
-                _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => client.Send((Socket)null, new byte[] { 1 })));
+                _ = Assert.Throws<ArgumentNullException>(() => client.Send((Socket)null, new byte[] { 1 }));
             }
         }
 
@@ -41,7 +41,7 @@ namespace Mtf.Network.UnitTest
         {
             using (var client = new SnmpClient("127.0.0.1", "public", 161))
             {
-                _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => client.Send(client.Socket, null)));
+                _ = Assert.Throws<ArgumentNullException>(() => client.Send(client.Socket, null));
             }
         }
 

@@ -26,7 +26,7 @@ namespace Mtf.Network.UnitTest
         {
             using (var server = new Server())
             {
-                Assert.DoesNotThrow((TestDelegate)(() => server.Stop()));
+                Assert.DoesNotThrow(() => server.Stop());
             }
         }
 
@@ -51,7 +51,7 @@ namespace Mtf.Network.UnitTest
         {
             using (var server = new Server())
             {
-                Assert.DoesNotThrow((TestDelegate)(() => server.GetHashCode()));
+                Assert.DoesNotThrow(() => server.GetHashCode());
             }
         }
 

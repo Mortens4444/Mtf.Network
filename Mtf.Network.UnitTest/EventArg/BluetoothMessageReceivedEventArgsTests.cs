@@ -20,7 +20,7 @@ namespace Mtf.Network.UnitTest.EventArg
         [Test]
         public void Constructor_ThrowsArgumentNullException_WhenDataIsNull()
         {
-            var ex = Assert.Throws<ArgumentNullException>((TestDelegate)(() => new BluetoothMessageReceivedEventArgs(null)));
+            var ex = Assert.Throws<ArgumentNullException>(() => new BluetoothMessageReceivedEventArgs(null));
 
             Assert.That(ex.ParamName, Is.EqualTo("data"));
         }

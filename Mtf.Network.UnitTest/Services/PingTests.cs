@@ -53,7 +53,7 @@ namespace Mtf.Network.UnitTest.Services
                 _ = completed.Wait(5000);
 
                 ping.Dispose();
-                Assert.DoesNotThrow((TestDelegate)(() => ping.Dispose()));
+                Assert.DoesNotThrow(() => ping.Dispose());
             }
         }
 

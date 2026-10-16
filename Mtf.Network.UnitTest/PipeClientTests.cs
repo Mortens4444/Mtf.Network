@@ -32,7 +32,7 @@ namespace Mtf.Network.UnitTest
         {
             using (var client = new PipeClient())
             {
-                Assert.DoesNotThrow((TestDelegate)(() => client.Disconnect()));
+                Assert.DoesNotThrow(() => client.Disconnect());
             }
         }
 
@@ -70,7 +70,7 @@ namespace Mtf.Network.UnitTest
         {
             using (var client = new PipeClient())
             {
-                Assert.DoesNotThrow((TestDelegate)(() => client.StopListening()));
+                Assert.DoesNotThrow(() => client.StopListening());
             }
         }
 
@@ -78,7 +78,7 @@ namespace Mtf.Network.UnitTest
         public void Dispose_WithoutConnecting_DoesNotThrow()
         {
             var client = new PipeClient();
-            Assert.DoesNotThrow((TestDelegate)(() => client.Dispose()));
+            Assert.DoesNotThrow(() => client.Dispose());
         }
     }
 }

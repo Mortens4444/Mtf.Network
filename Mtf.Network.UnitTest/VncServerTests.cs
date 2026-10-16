@@ -28,7 +28,7 @@ namespace Mtf.Network.UnitTest
         [Test]
         public void Constructor_ThrowsArgumentNullException_WhenScreenInfoProviderIsNull()
         {
-            _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => new VncServer(null)));
+            _ = Assert.Throws<ArgumentNullException>(() => new VncServer(null));
         }
 
         [Test]

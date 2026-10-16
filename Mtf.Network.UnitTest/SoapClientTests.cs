@@ -120,7 +120,7 @@ namespace Mtf.Network.UnitTest
         public void InstanceSendRequest_ThrowsArgumentNullException_WhenUriIsNull()
         {
             var soapClient = new SoapClient();
-            _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => soapClient.SendRequest(null, "action", "<request/>")));
+            _ = Assert.Throws<ArgumentNullException>(() => soapClient.SendRequest(null, "action", "<request/>"));
         }
 
         [Test]
@@ -141,10 +141,10 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
-        public void SendRequestAsync_ThrowsArgumentNullException_WhenUriIsNull()
+        public async Task SendRequestAsync_ThrowsArgumentNullException_WhenUriIsNull()
         {
             var soapClient = new SoapClient();
-            Assert.ThrowsAsync<ArgumentNullException>((AsyncTestDelegate)(() => soapClient.SendRequestAsync(null, "action", "<request/>")));
+            await Assert.ThrowsAsync<ArgumentNullException>(async () => await soapClient.SendRequestAsync(null, "action", "<request/>"));
         }
 
         [Test]
@@ -228,19 +228,19 @@ namespace Mtf.Network.UnitTest
         [Test]
         public void ExecuteFunction_ThrowsArgumentNullException_WhenUriIsNull()
         {
-            _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => SoapClient.ExecuteFunction(null, "urn:service", "DoWork", null)));
+            _ = Assert.Throws<ArgumentNullException>(() => SoapClient.ExecuteFunction(null, "urn:service", "DoWork", null));
         }
 
         [Test]
         public void ExecuteFunction_ThrowsArgumentNullException_WhenServiceIdIsBlank()
         {
-            _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => SoapClient.ExecuteFunction(new Uri("http://127.0.0.1/"), " ", "DoWork", null)));
+            _ = Assert.Throws<ArgumentNullException>(() => SoapClient.ExecuteFunction(new Uri("http://127.0.0.1/"), " ", "DoWork", null));
         }
 
         [Test]
         public void ExecuteFunction_ThrowsArgumentNullException_WhenFunctionIsBlank()
         {
-            _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => SoapClient.ExecuteFunction(new Uri("http://127.0.0.1/"), "urn:service", " ", null)));
+            _ = Assert.Throws<ArgumentNullException>(() => SoapClient.ExecuteFunction(new Uri("http://127.0.0.1/"), "urn:service", " ", null));
         }
     }
 }

@@ -8,11 +8,6 @@ namespace Mtf.Network.UnitTest
     [TestFixture]
     public class VncClientTests
     {
-        // VncClient.Dispose() calls Stop(), which calls the underlying Client.Disconnect(). Socket.Disconnect(true)
-        // blocks (for up to ~2 minutes) while the receiver still has a Receive() pending on a connection the peer
-        // keeps open. Disposing the fake server first closes the connection from the network side, which ends
-        // that Receive() and lets Disconnect() return at once.
-
         [Test]
         public void Start_ConnectsAndSendsGetScreenRecorderPortCommand()
         {
@@ -152,7 +147,7 @@ namespace Mtf.Network.UnitTest
         {
             var client = new VncClient("127.0.0.1", 1);
             client.Dispose();
-            Assert.DoesNotThrow((TestDelegate)(() => client.Dispose()));
+            Assert.DoesNotThrow(() => client.Dispose());
         }
     }
 }

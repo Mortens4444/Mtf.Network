@@ -15,8 +15,7 @@ namespace Mtf.Network.UnitTest
         {
             using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
             {
-                _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() =>
-                    SocketSendHelper.Send(socket, null, socket, false, false, Encoding.UTF8, null)));
+                _ = Assert.Throws<ArgumentNullException>(() => SocketSendHelper.Send(socket, null, socket, false, false, Encoding.UTF8, null));
             }
         }
 
@@ -58,8 +57,7 @@ namespace Mtf.Network.UnitTest
         {
             using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
             {
-                _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() =>
-                    SocketSendHelper.SendAsync(socket, null, false, Encoding.UTF8, null)));
+                _ = Assert.Throws<ArgumentNullException>(() => SocketSendHelper.SendAsync(socket, null, false, Encoding.UTF8, null));
             }
         }
 

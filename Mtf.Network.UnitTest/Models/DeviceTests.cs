@@ -45,7 +45,7 @@ namespace Mtf.Network.UnitTest.Models
                 Location = "http://192.168.1.1:80/desc.xml",
             };
 
-            Assert.Multiple((TestDelegate)(() =>
+            Assert.Multiple(() =>
             {
                 Assert.That(device.IPAddress, Is.EqualTo("192.168.1.1"));
                 Assert.That(device.Port, Is.EqualTo(8080));
@@ -70,7 +70,7 @@ namespace Mtf.Network.UnitTest.Models
                 Assert.That(device.UPC, Is.EqualTo("upc1"));
                 Assert.That(device.USN, Is.EqualTo("uuid:1234::upnp:rootdevice"));
                 Assert.That(device.Location, Is.EqualTo("http://192.168.1.1:80/desc.xml"));
-            }));
+            });
         }
     }
 }

@@ -34,14 +34,14 @@ namespace Mtf.Network.UnitTest.Services
         [Test]
         public void StringToByteArray_ThrowsInvalidOperationException_WhenNullOrEmpty()
         {
-            _ = Assert.Throws<InvalidOperationException>((TestDelegate)(() => MacAddressConverter.StringToByteArray(null)));
-            _ = Assert.Throws<InvalidOperationException>((TestDelegate)(() => MacAddressConverter.StringToByteArray(string.Empty)));
+            _ = Assert.Throws<InvalidOperationException>(() => MacAddressConverter.StringToByteArray(null));
+            _ = Assert.Throws<InvalidOperationException>(() => MacAddressConverter.StringToByteArray(string.Empty));
         }
 
         [Test]
         public void StringToByteArray_ThrowsInvalidOperationException_WhenWrongLength()
         {
-            _ = Assert.Throws<InvalidOperationException>((TestDelegate)(() => MacAddressConverter.StringToByteArray("01:23:45")));
+            _ = Assert.Throws<InvalidOperationException>(() => MacAddressConverter.StringToByteArray("01:23:45"));
         }
     }
 }

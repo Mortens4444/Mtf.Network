@@ -10,7 +10,7 @@ namespace Mtf.Network.UnitTest
         [Test]
         public void SetTimeout_ThrowsArgumentNullException_WhenSocketIsNull()
         {
-            _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => SocketConfigurator.SetTimeout(null)));
+            _ = Assert.Throws<ArgumentNullException>(() => SocketConfigurator.SetTimeout(null));
         }
 
         [Test]
@@ -28,7 +28,7 @@ namespace Mtf.Network.UnitTest
         [Test]
         public void SetBufferSize_ThrowsArgumentNullException_WhenSocketIsNull()
         {
-            _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => SocketConfigurator.SetBufferSize(null)));
+            _ = Assert.Throws<ArgumentNullException>(() => SocketConfigurator.SetBufferSize(null));
         }
 
         [Test]

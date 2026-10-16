@@ -38,7 +38,7 @@ namespace Mtf.Network.UnitTest
         {
             var communicator = new Communicator(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp, 0);
 
-            Assert.DoesNotThrow((TestDelegate)(() => communicator.SendAsymmetricCiphersPublicKeys()));
+            Assert.DoesNotThrow(() => communicator.SendAsymmetricCiphersPublicKeys());
         }
 
         [Test]

@@ -15,11 +15,11 @@ namespace Mtf.Network.UnitTest.Models
                 Name = "Test Device"
             };
 
-            Assert.Multiple((TestDelegate)(() =>
+            Assert.Multiple(() =>
             {
                 Assert.That(device.Id, Is.EqualTo("00:11:22:33:44:55"));
                 Assert.That(device.Name, Is.EqualTo("Test Device"));
-            }));
+            });
         }
     }
 }

@@ -4,6 +4,7 @@ using NUnit.Framework;
 using System;
 using System.Net.Sockets;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Mtf.Network.UnitTest
 {
@@ -30,18 +31,18 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
-        public void Send_BeforeConnect_ThrowsInvalidOperationException()
+        public async Task Send_BeforeConnect_ThrowsInvalidOperationException()
         {
             using (var disconnectedClient = new FtpClient("127.0.0.1", server.Port))
             {
-                Assert.ThrowsAsync<InvalidOperationException>((AsyncTestDelegate)(() => disconnectedClient.Send("NOOP\r\n")));
+                await Assert.ThrowsAsync<InvalidOperationException>(async () => await disconnectedClient.Send("NOOP\r\n"));
             }
         }
 
         [Test]
         public void Connect_WhenAlreadyConnected_ThrowsInvalidOperationException()
         {
-            Assert.Throws<InvalidOperationException>((TestDelegate)(() => client.Connect()));
+            Assert.Throws<InvalidOperationException>(() => client.Connect());
         }
 
         [Test]
@@ -79,7 +80,7 @@ namespace Mtf.Network.UnitTest
         public void Disconnect_ClosesSocket_AllowingReconnect()
         {
             client.Disconnect();
-            Assert.DoesNotThrow((TestDelegate)(() => client.Connect()));
+            Assert.DoesNotThrow(() => client.Connect());
         }
 
         [Test]
@@ -370,10 +371,10 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
-        public void Dispose_DisconnectsSocket()
+        public async Task Dispose_DisconnectsSocket()
         {
             client.Dispose();
-            Assert.ThrowsAsync<InvalidOperationException>((AsyncTestDelegate)(() => client.Send("NOOP\r\n")));
+            await Assert.ThrowsAsync<InvalidOperationException>(async () => await client.Send("NOOP\r\n"));
         }
     }
 }

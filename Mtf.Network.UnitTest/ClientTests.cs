@@ -221,7 +221,7 @@ namespace Mtf.Network.UnitTest
                 server.Start();
                 using (var client = new Client(server, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }))
                 {
-                    Assert.That(new TestDelegate(client.Connect), Throws.TypeOf<TimeoutException>());
+                    Assert.That(() => client.Connect(), Throws.TypeOf<TimeoutException>());
                 }
                 server.Stop();
             }
@@ -270,12 +270,82 @@ namespace Mtf.Network.UnitTest
                 server.Start();
                 using (var client = new Client("127.0.0.1", silentServer.Port, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }) { Timeout = 500 })
                 {
-                    Assert.That(new TestDelegate(client.Connect), Throws.TypeOf<TimeoutException>());
+                    Assert.That(() => client.Connect(), Throws.TypeOf<TimeoutException>());
 
                     client.ListenerPortOfServer = server.ListenerPortOfServer;
                     client.Connect();
 
                     Assert.That(SpinWait.SpinUntil(() => server.ClientPublicKeys.Count == 1, 5000), Is.True);
+                }
+                server.Stop();
+            }
+        }
+
+        [Test]
+        public void Connect_AfterDisconnect_ReconnectsAndReceives()
+        {
+            using (var server = new Server(ipAddress: System.Net.IPAddress.Loopback))
+            {
+                server.Start();
+                using (var client = new Client(server))
+                using (var received = new ManualResetEventSlim(false))
+                {
+                    string text = null;
+                    client.DataArrived += (s, e) =>
+                    {
+                        text = Encoding.UTF8.GetString(e.Data);
+                        received.Set();
+                    };
+                    client.Connect();
+                    client.Disconnect();
+                    Assert.That(SpinWait.SpinUntil(() => server.ConnectedClients.IsEmpty, 5000), Is.True);
+
+                    client.Connect();
+                    Assert.That(SpinWait.SpinUntil(() => server.ConnectedClients.Count == 1, 5000), Is.True);
+                    Assert.That(server.SendMessageToAllClients("again"), Is.True);
+
+                    Assert.That(received.Wait(5000), Is.True);
+                    Assert.That(text, Is.EqualTo("again"));
+                }
+                server.Stop();
+            }
+        }
+
+        [Test]
+        public void Connect_AfterDisconnect_ExchangesKeysAgain()
+        {
+            using (var server = new Server(ipAddress: System.Net.IPAddress.Loopback, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }))
+            using (var serverReceived = new ManualResetEventSlim(false))
+            {
+                string serverText = null;
+                server.DataArrived += (s, e) =>
+                {
+                    serverText = Encoding.UTF8.GetString(e.Data);
+                    serverReceived.Set();
+                };
+                server.Start();
+                using (var client = new Client(server, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }))
+                using (var received = new ManualResetEventSlim(false))
+                {
+                    string text = null;
+                    client.DataArrived += (s, e) =>
+                    {
+                        text = Encoding.UTF8.GetString(e.Data);
+                        received.Set();
+                    };
+                    client.Connect();
+                    client.Disconnect();
+                    Assert.That(SpinWait.SpinUntil(() => server.ConnectedClients.IsEmpty, 5000), Is.True);
+
+                    client.Connect();
+                    Assert.That(SpinWait.SpinUntil(() => server.ClientPublicKeys.Count == 1, 5000), Is.True);
+                    Assert.That(server.SendMessageToAllClients("again"), Is.True);
+                    Assert.That(client.Send("back"), Is.True);
+
+                    Assert.That(received.Wait(5000), Is.True);
+                    Assert.That(serverReceived.Wait(5000), Is.True);
+                    Assert.That(text, Is.EqualTo("again"));
+                    Assert.That(serverText, Is.EqualTo("back"));
                 }
                 server.Stop();
             }
@@ -345,13 +415,14 @@ namespace Mtf.Network.UnitTest
             server.AcceptOne();
             var socket = client.Socket;
 
-            // Socket.Disconnect(true) blocks while a Receive() is pending on a connection the peer keeps
-            // open, so let the peer close first.
-            server.Dispose();
+            // The peer keeps the connection open while a Receive() is pending; Disconnect() must not block on it.
+            var stopwatch = Stopwatch.StartNew();
             client.Disconnect();
             client.Dispose();
+            server.Dispose();
 
-            Assert.That(new ActualValueDelegate<int>(() => socket.Available), Throws.TypeOf<ObjectDisposedException>());
+            Assert.That(stopwatch.ElapsedMilliseconds, Is.LessThan(Constants.DisposeTimeout));
+            Assert.That(() => socket.Available, Throws.TypeOf<ObjectDisposedException>());
         }
     }
 }

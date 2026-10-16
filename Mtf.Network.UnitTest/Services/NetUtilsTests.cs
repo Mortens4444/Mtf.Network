@@ -23,7 +23,7 @@ namespace Mtf.Network.UnitTest.Services
         [Test]
         public void FormatIPEndPoint_ThrowsArgumentNullException_WhenEndPointIsNull()
         {
-            Assert.Throws<ArgumentNullException>((TestDelegate)(() => NetUtils.FormatIPEndPoint(null)));
+            Assert.Throws<ArgumentNullException>(() => NetUtils.FormatIPEndPoint(null));
         }
 
         [TestCase(1, (byte)0, (byte)1)]
@@ -34,11 +34,7 @@ namespace Mtf.Network.UnitTest.Services
 
             var parts = NetUtils.FormatIPEndPoint(endPoint).Split(',');
 
-            Assert.Multiple((TestDelegate)(() =>
-            {
-                Assert.That(byte.Parse(parts[4]), Is.EqualTo(expectedP1));
-                Assert.That(byte.Parse(parts[5]), Is.EqualTo(expectedP2));
-            }));
+            Assert.Multiple(() => { Assert.That(byte.Parse(parts[4]), Is.EqualTo(expectedP1)); Assert.That(byte.Parse(parts[5]), Is.EqualTo(expectedP2)); });
         }
 
         [Test]
@@ -128,11 +124,11 @@ namespace Mtf.Network.UnitTest.Services
         {
             using (var socket = NetUtils.CreateSocket(IPAddress.Loopback, 0, AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp, true))
             {
-                Assert.Multiple((TestDelegate)(() =>
+                Assert.Multiple(() =>
                 {
                     Assert.That(socket.IsBound, Is.True);
                     Assert.That(((IPEndPoint)socket.LocalEndPoint).Port, Is.InRange(1024, 65534));
-                }));
+                });
             }
         }
 
@@ -155,7 +151,7 @@ namespace Mtf.Network.UnitTest.Services
         {
             var port = NetUtils.GetFreePort();
 
-            Assert.Throws<SocketException>((TestDelegate)(() => NetUtils.CreateSocket(IPAddress.Loopback, port, AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp, false)));
+            Assert.Throws<SocketException>(() => NetUtils.CreateSocket(IPAddress.Loopback, port, AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp, false));
         }
     }
 }

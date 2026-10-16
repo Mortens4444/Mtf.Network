@@ -238,7 +238,7 @@ namespace Mtf.Network.UnitTest
         [Test]
         public void Authenticate_UnsupportedMechanism_ThrowsArgumentException()
         {
-            _ = Assert.Throws<ArgumentException>((TestDelegate)(() => client.Authenticate((SmtpAuthenticationMechanism)999, "alice", "secret")));
+            _ = Assert.Throws<ArgumentException>(() => client.Authenticate((SmtpAuthenticationMechanism)999, "alice", "secret"));
         }
 
         [Test]

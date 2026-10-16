@@ -15,7 +15,7 @@ namespace Mtf.Network.UnitTest
         {
             using (var server = new PipeServer())
             {
-                _ = Assert.Throws<InvalidOperationException>((TestDelegate)(() => server.Start()));
+                _ = Assert.Throws<InvalidOperationException>(() => server.Start());
             }
         }
 
@@ -28,7 +28,7 @@ namespace Mtf.Network.UnitTest
         {
             using (var server = new PipeServer())
             {
-                Assert.DoesNotThrow((TestDelegate)(() => server.Stop()));
+                Assert.DoesNotThrow(() => server.Stop());
             }
         }
 

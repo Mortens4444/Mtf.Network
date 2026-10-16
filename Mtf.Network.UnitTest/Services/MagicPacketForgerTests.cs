@@ -11,7 +11,7 @@ namespace Mtf.Network.UnitTest.Services
         [Test]
         public void Forge_ThrowsArgumentNullException_WhenMacIsNull()
         {
-            _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => MagicPacketForger.Forge(null)));
+            _ = Assert.Throws<ArgumentNullException>(() => MagicPacketForger.Forge(null));
         }
 
         [Test]

@@ -11,7 +11,7 @@ namespace Mtf.Network.UnitTest
         [Test]
         public void Constructor_ThrowsArgumentNullException_WhenUriIsNull()
         {
-            _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => new HttpClient(null)));
+            _ = Assert.Throws<ArgumentNullException>(() => new HttpClient(null));
         }
 
         [Test]
@@ -29,7 +29,7 @@ namespace Mtf.Network.UnitTest
         {
             using (var client = new HttpClient(new Uri("http://127.0.0.1:1/")))
             {
-                _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => client.Send((HttpPacket)null)));
+                _ = Assert.Throws<ArgumentNullException>(() => client.Send((HttpPacket)null));
             }
         }
 

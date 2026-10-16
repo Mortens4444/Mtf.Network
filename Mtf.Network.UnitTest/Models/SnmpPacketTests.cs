@@ -11,13 +11,13 @@ namespace Mtf.Network.UnitTest.Models
         [Test]
         public void Constructor_ThrowsArgumentNullException_WhenCommunityIsNull()
         {
-            _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => new SnmpPacket(null, "1.3.6.1.2.1.1.1.0", SnmpMethod.Get)));
+            _ = Assert.Throws<ArgumentNullException>(() => new SnmpPacket(null, "1.3.6.1.2.1.1.1.0", SnmpMethod.Get));
         }
 
         [Test]
         public void Constructor_ThrowsArgumentNullException_WhenOidStringIsNull()
         {
-            _ = Assert.Throws<ArgumentNullException>((TestDelegate)(() => new SnmpPacket("public", null, SnmpMethod.Get)));
+            _ = Assert.Throws<ArgumentNullException>(() => new SnmpPacket("public", null, SnmpMethod.Get));
         }
 
         [Test]
@@ -112,13 +112,13 @@ namespace Mtf.Network.UnitTest.Models
         [Test]
         public void OidToByteArray_ThrowsArgumentException_WhenOidIsNullOrWhitespace()
         {
-            _ = Assert.Throws<ArgumentException>((TestDelegate)(() => SnmpPacket.OidToByteArray(" ")));
+            _ = Assert.Throws<ArgumentException>(() => SnmpPacket.OidToByteArray(" "));
         }
 
         [Test]
         public void OidToByteArray_ThrowsFormatException_WhenFewerThanTwoComponents()
         {
-            _ = Assert.Throws<FormatException>((TestDelegate)(() => SnmpPacket.OidToByteArray("1")));
+            _ = Assert.Throws<FormatException>(() => SnmpPacket.OidToByteArray("1"));
         }
     }
 }
