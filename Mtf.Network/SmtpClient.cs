@@ -1,5 +1,7 @@
 ﻿using Mtf.Network.Enums;
+using Mtf.Network.EventArg;
 using System;
+using System.Collections.Generic;
 using System.Net.Sockets;
 using System.Text;
 
@@ -12,9 +14,13 @@ namespace Mtf.Network
     {
         public int TimeOut { get; set; }
 
+        private readonly object authLoginLock = new object();
+        private Queue<string> pendingAuthLoginResponses;
+
         public SmtpClient(string serverHost, ushort listenerPort = 25)
             : base(serverHost, listenerPort, AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
         {
+            DataArrived += SmtpClient_DataArrived;
         }
 
         public void Helo(string host) => Send($"HELO {host}\r\n");
@@ -64,11 +70,16 @@ namespace Mtf.Network
                     break;
 
                 case SmtpAuthenticationMechanism.Login:
+                    // The credentials may only be sent as answers to the server's 334 challenges (RFC 4954).
+                    lock (authLoginLock)
+                    {
+                        pendingAuthLoginResponses = new Queue<string>(new[]
+                        {
+                            Convert.ToBase64String(Encoding.ASCII.GetBytes(user)),
+                            Convert.ToBase64String(Encoding.ASCII.GetBytes(password))
+                        });
+                    }
                     Send("AUTH LOGIN\r\n");
-                    var usernameBase64 = Convert.ToBase64String(Encoding.ASCII.GetBytes(user));
-                    Send($"{usernameBase64}\r\n");
-                    var passwordBase64 = Convert.ToBase64String(Encoding.ASCII.GetBytes(password));
-                    Send($"{passwordBase64}\r\n");
                     break;
 
                 case SmtpAuthenticationMechanism.CramMd5:
@@ -88,6 +99,32 @@ namespace Mtf.Network
                 default:
                     throw new ArgumentException("Unsupported authentication mechanism.");
             }
+        }
+
+        private void SmtpClient_DataArrived(object sender, DataArrivedEventArgs e)
+        {
+            string response;
+            lock (authLoginLock)
+            {
+                if (pendingAuthLoginResponses == null)
+                {
+                    return;
+                }
+
+                // Any reply other than a 334 challenge (success, failure, unsupported) ends the exchange.
+                if (!Encoding.GetString(e.Data).StartsWith("334", StringComparison.Ordinal))
+                {
+                    pendingAuthLoginResponses = null;
+                    return;
+                }
+
+                response = pendingAuthLoginResponses.Dequeue();
+                if (pendingAuthLoginResponses.Count == 0)
+                {
+                    pendingAuthLoginResponses = null;
+                }
+            }
+            Send($"{response}\r\n");
         }
 
         protected override void DisposeManagedResources()

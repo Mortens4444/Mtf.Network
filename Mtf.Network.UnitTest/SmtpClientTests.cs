@@ -2,6 +2,7 @@ using Mtf.Network.Enums;
 using Mtf.Network.UnitTest.TestHelpers;
 using NUnit.Framework;
 using System;
+using System.Threading;
 
 namespace Mtf.Network.UnitTest
 {
@@ -149,13 +150,35 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
-        public void Authenticate_Login_SendsLoginThenUsernameThenPassword()
+        public void Authenticate_Login_AnswersEachChallengeWithOneCredential()
         {
             client.Authenticate(SmtpAuthenticationMechanism.Login, "alice", "secret");
+            Assert.That(server.ReceiveText(), Is.EqualTo("AUTH LOGIN\r\n"));
 
-            // Three back-to-back synchronous sends over the same TCP stream have no guaranteed
-            // read boundary, so the fake server may see them coalesced into a single receive.
-            Assert.That(server.ReceiveText(), Is.EqualTo("AUTH LOGIN\r\nYWxpY2U=\r\nc2VjcmV0\r\n"));
+            server.Send("334 VXNlcm5hbWU6\r\n");
+            Assert.That(server.ReceiveText(), Is.EqualTo("YWxpY2U=\r\n"));
+
+            server.Send("334 UGFzc3dvcmQ6\r\n");
+            Assert.That(server.ReceiveText(), Is.EqualTo("c2VjcmV0\r\n"));
+        }
+
+        [Test]
+        public void Authenticate_Login_SendsNoCredentials_WhenServerRejectsAuthLogin()
+        {
+            using (var replyProcessed = new ManualResetEventSlim(false))
+            {
+                // Handlers run in subscription order, so this one runs after the client's own handler.
+                client.DataArrived += (s, e) => replyProcessed.Set();
+
+                client.Authenticate(SmtpAuthenticationMechanism.Login, "alice", "secret");
+                Assert.That(server.ReceiveText(), Is.EqualTo("AUTH LOGIN\r\n"));
+
+                server.Send("504 Unrecognized authentication type\r\n");
+                Assert.That(replyProcessed.Wait(5000), Is.True);
+                client.NoOperation();
+
+                Assert.That(server.ReceiveText(), Is.EqualTo("NOOP\r\n"));
+            }
         }
 
         [Test]
