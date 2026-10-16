@@ -221,14 +221,21 @@ namespace Mtf.Network
                 throw new ArgumentNullException(nameof(bytes));
             }
 
+            return SendRequest(socket, Encoding.GetString(bytes, 0, bytes.Length));
+        }
+
+        /// <summary>
+        /// Sends an SNMP request PDU for <paramref name="oid"/> with the current method and community.
+        /// </summary>
+        private bool SendRequest(Socket socket, string oid)
+        {
+            var packet = new SnmpPacket(SnmpCommunity, oid, SnmpMethod);
             var sentBytes = 0;
-            var str = Encoding.GetString(bytes, 0, bytes.Length);
-            var packet = new SnmpPacket(SnmpCommunity, str, SnmpMethod);
             if (socket.Connected)
             {
                 sentBytes = socket.Send(packet.RawPacket, packet.RawPacket.Length, SocketFlags.None);
             }
-            return sentBytes == bytes.Length;
+            return sentBytes == packet.RawPacket.Length;
         }
 
         public static TimeSpan ToTimeSpan(double seconds)
@@ -258,73 +265,73 @@ namespace Mtf.Network
         public void Send(string oid, SnmpMethod method)
         {
             SnmpMethod = method;
-            Send(oid);
+            SendRequest(Socket, oid);
         }
 
         public void GetSystemInformation()
         {
             SnmpMethod = SnmpMethod.Get;
-            Send(SystemInformation);
+            SendRequest(Socket, SystemInformation);
         }
 
         public void GetOIDs()
         {
             SnmpMethod = SnmpMethod.Get;
-            Send(Oids);
+            SendRequest(Socket, Oids);
         }
 
         public void GetUptime()
         {
             SnmpMethod = SnmpMethod.Get;
-            Send(Uptime);
+            SendRequest(Socket, Uptime);
         }
 
         public void GetColdStart()
         {
             SnmpMethod = SnmpMethod.Get;
-            Send(ColdStart);
+            SendRequest(Socket, ColdStart);
         }
 
         public void GetSysAdmin()
         {
             SnmpMethod = SnmpMethod.Get;
-            Send(SysAdmin);
+            SendRequest(Socket, SysAdmin);
         }
 
         public void GetRemoteHost()
         {
             SnmpMethod = SnmpMethod.Get;
-            Send(RemoteHost);
+            SendRequest(Socket, RemoteHost);
         }
 
         public void GetServerRoom()
         {
             SnmpMethod = SnmpMethod.Get;
-            Send(ServerRoom);
+            SendRequest(Socket, ServerRoom);
         }
 
         public void GetTimeTicks()
         {
             SnmpMethod = SnmpMethod.Get;
-            Send(TimeTicks);
+            SendRequest(Socket, TimeTicks);
         }
 
         public void GetA()
         {
             SnmpMethod = SnmpMethod.Get;
-            Send(A);
+            SendRequest(Socket, A);
         }
 
         public void GetB()
         {
             SnmpMethod = SnmpMethod.Get;
-            Send(B);
+            SendRequest(Socket, B);
         }
 
         public void GetC()
         {
             SnmpMethod = SnmpMethod.Get;
-            Send(C);
+            SendRequest(Socket, C);
         }
     }
 }

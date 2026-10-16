@@ -36,75 +36,62 @@ namespace Mtf.Network.Models
 
         private void CreatePacket()
         {
-            var oid = OidToByteArray(oidString); // Convert OID to byte array
+            var oid = OidToByteArray(oidString);
             var communityBytes = Encoding.ASCII.GetBytes(community);
 
-            // Calculate packet size
-            var packetLength = 28 + communityBytes.Length + oid.Length;
-            var packet = new byte[packetLength];
-            var index = 0;
+            // Message ::= SEQUENCE { version INTEGER, community OCTET STRING, PDU }
+            // PDU ::= [method] { request-id, error-status, error-index, SEQUENCE OF SEQUENCE { name OID, value NULL } }
+            var variableBinding = Tlv(SnmpSequenceStart, Tlv((byte)SnmpType.ObjectIdentifier, oid), Tlv((byte)SnmpType.Null));
+            var pdu = Tlv((byte)method,
+                Integer(packetId),
+                Integer(errorStatus),
+                Integer(errorIndex),
+                Tlv(SnmpSequenceStart, variableBinding));
 
-            // SNMP Sequence Start
-            packet[index++] = SnmpSequenceStart;
-            packet[index++] = (byte)(packetLength - 2);
-
-            // SNMP Version
-            packet[index++] = (byte)SnmpType.Integer32;
-            packet[index++] = 0x01;
-            packet[index++] = snmpVersion;
-
-            // Community
-            packet[index++] = (byte)SnmpType.Integer32;
-            packet[index++] = (byte)communityBytes.Length;
-            Array.Copy(communityBytes, 0, packet, index, communityBytes.Length);
-            index += communityBytes.Length;
-
-            // Method
-            packet[index++] = (byte)method;
-            packet[index++] = (byte)(19 + oid.Length);
-
-            // Request ID
-            AddInteger(packet, ref index, packetId);
-
-            // Error Status
-            packet[index++] = (byte)SnmpType.Integer32;
-            packet[index++] = 0x01;
-            packet[index++] = errorStatus;
-
-            // Error Index
-            packet[index++] = (byte)SnmpType.Integer32;
-            packet[index++] = 0x01;
-            packet[index++] = errorIndex;
-
-            // Variable Bindings Sequence
-            packet[index++] = SnmpSequenceStart;
-            packet[index++] = (byte)(5 + oid.Length);
-
-            // First Variable Binding
-            packet[index++] = SnmpSequenceStart;
-            packet[index++] = (byte)(3 + oid.Length);
-
-            // OID
-            packet[index++] = (byte)SnmpType.ObjectIdentifier;
-            packet[index++] = (byte)(oid.Length - 1);
-            Array.Copy(oid, 0, packet, index, oid.Length);
-            index += oid.Length - 2;
-
-            // Value: Null
-            packet[index++] = (byte)SnmpType.Null;
-            packet[index++] = 0x00;
-
-            RawPacket = packet;
+            RawPacket = Tlv(SnmpSequenceStart,
+                Integer(snmpVersion),
+                Tlv((byte)SnmpType.OctetString, communityBytes),
+                pdu);
         }
 
-        private static void AddInteger(byte[] packet, ref int index, uint value)
+        private static byte[] Integer(uint value)
         {
-            packet[index++] = (byte)SnmpType.Integer32;
-            packet[index++] = 0x04;
-            packet[index++] = (byte)(value >> 24);
-            packet[index++] = (byte)(value >> 16);
-            packet[index++] = (byte)(value >> 8);
-            packet[index++] = (byte)value;
+            // Minimal big-endian two's complement: a leading zero keeps values with the top bit set positive.
+            var bytes = new List<byte>();
+            do
+            {
+                bytes.Insert(0, (byte)value);
+                value >>= 8;
+            }
+            while (value != 0);
+
+            if ((bytes[0] & 0x80) != 0)
+            {
+                bytes.Insert(0, 0);
+            }
+            return Tlv((byte)SnmpType.Integer32, bytes.ToArray());
+        }
+
+        private static byte[] Tlv(byte type, params byte[][] values)
+        {
+            var value = values.SelectMany(v => v).ToArray();
+            var result = new List<byte> { type };
+            if (value.Length < 0x80)
+            {
+                result.Add((byte)value.Length);
+            }
+            else
+            {
+                var lengthBytes = new List<byte>();
+                for (var length = value.Length; length > 0; length >>= 8)
+                {
+                    lengthBytes.Insert(0, (byte)length);
+                }
+                result.Add((byte)(0x80 | lengthBytes.Count));
+                result.AddRange(lengthBytes);
+            }
+            result.AddRange(value);
+            return result.ToArray();
         }
 
         public static byte[] OidToByteArray(string oidString)

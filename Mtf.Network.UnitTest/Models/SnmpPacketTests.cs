@@ -1,6 +1,7 @@
 using Mtf.Network.Models;
 using NUnit.Framework;
 using System;
+using System.Linq;
 
 namespace Mtf.Network.UnitTest.Models
 {
@@ -48,6 +49,36 @@ namespace Mtf.Network.UnitTest.Models
 
             var methodIndex = 2 + 3 + 2 + "public".Length;
             Assert.That(packet.RawPacket[methodIndex], Is.EqualTo((byte)SnmpMethod.GetNext));
+        }
+
+        [Test]
+        public void Constructor_BuildsBerEncodedGetRequest()
+        {
+            var packet = new SnmpPacket("public", "1.3.6.1.2.1.1.1.0", SnmpMethod.Get);
+
+            Assert.That(packet.RawPacket, Is.EqualTo(new byte[]
+            {
+                0x30, 0x26,                                     // Message SEQUENCE
+                0x02, 0x01, 0x01,                               // version
+                0x04, 0x06, 0x70, 0x75, 0x62, 0x6C, 0x69, 0x63, // community "public"
+                0xA0, 0x19,                                     // GetRequest-PDU
+                0x02, 0x01, 0x01,                               // request-id
+                0x02, 0x01, 0x00,                               // error-status
+                0x02, 0x01, 0x00,                               // error-index
+                0x30, 0x0E,                                     // variable-bindings
+                0x30, 0x0C,                                     // variable binding
+                0x06, 0x08, 0x2B, 0x06, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00, // name
+                0x05, 0x00                                      // value NULL
+            }));
+        }
+
+        [Test]
+        public void Constructor_EncodesLargeRequestIdAsPositiveInteger()
+        {
+            var packet = new SnmpPacket("public", "1.3.6.1.2.1.1.1.0", SnmpMethod.Get, packetId: 0x80000000);
+
+            var requestIdIndex = 2 + 3 + 2 + "public".Length + 2;
+            Assert.That(packet.RawPacket.Skip(requestIdIndex).Take(7), Is.EqualTo(new byte[] { 0x02, 0x05, 0x00, 0x80, 0x00, 0x00, 0x00 }));
         }
 
         [Test]
