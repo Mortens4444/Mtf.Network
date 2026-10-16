@@ -1,4 +1,5 @@
-﻿using Mtf.Cryptography.Interfaces;
+﻿using Mtf.Cryptography.AsymmetricCiphers;
+using Mtf.Cryptography.Interfaces;
 using Mtf.Extensions;
 using Mtf.Network.Commands;
 using Mtf.Network.Interfaces;
@@ -24,6 +25,8 @@ namespace Mtf.Network
         public ConcurrentDictionary<Socket, RSAParameters> ClientPublicKeys { get; private set; } = new ConcurrentDictionary<Socket, RSAParameters>();
 
         public IPAddress IpAddress { get; private set; }
+
+        private readonly ConcurrentDictionary<Socket, MultiCipherEncryptionHandler> clientEncryptionHandlers = new ConcurrentDictionary<Socket, MultiCipherEncryptionHandler>();
 
         private readonly List<ICommand> RegisteredCommands = LoadCommands(typeof(RsaKeyCommand).Namespace);
 
@@ -77,6 +80,25 @@ namespace Mtf.Network
                     OnErrorOccurred(ex);
                 }
             }
+        }
+
+        /// <summary>
+        /// Stores the public key a client sent and encrypts all further data to that client with it.
+        /// </summary>
+        internal void SetClientPublicKey(Socket clientSocket, RSAParameters publicKey)
+        {
+            ClientPublicKeys[clientSocket] = publicKey;
+
+            // Each client gets its own handler: the server-wide one is shared by every connection, so
+            // storing a client's key there would encrypt every client's traffic with the last key received.
+            var handler = new MultiCipherEncryptionHandler(MultiCipherEncryptionHandler.Ciphers.ToArray());
+            handler.SetPeerEncryptionKey(RsaCipher.RsaKeyHeader, new RsaCipher(publicKey, true));
+            clientEncryptionHandlers[clientSocket] = handler;
+        }
+
+        protected override MultiCipherEncryptionHandler GetEncryptionHandler(Socket socket)
+        {
+            return socket != null && clientEncryptionHandlers.TryGetValue(socket, out var handler) ? handler : base.GetEncryptionHandler(socket);
         }
 
         public override bool Equals(object obj)
@@ -231,11 +253,13 @@ namespace Mtf.Network
             }
             ConnectedClients.Clear();
             ClientPublicKeys.Clear();
+            clientEncryptionHandlers.Clear();
         }
 
         private string RemoveClient(Socket clientSocket)
         {
             ClientPublicKeys.TryRemove(clientSocket, out _);
+            clientEncryptionHandlers.TryRemove(clientSocket, out _);
             ConnectedClients.TryRemove(clientSocket, out var clientEndPoint);
             return clientEndPoint;
         }

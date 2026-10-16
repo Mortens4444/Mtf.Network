@@ -1,6 +1,7 @@
 using Mtf.Cryptography.AsymmetricCiphers;
 using Mtf.Cryptography.Interfaces;
 using NUnit.Framework;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -242,6 +243,48 @@ namespace Mtf.Network.UnitTest
 
                         Assert.That(bystander.Poll(500000, SelectMode.SelectRead), Is.False);
                     }
+                }
+                server.Stop();
+            }
+        }
+
+        [Test]
+        public void SendMessageToClient_EncryptsWithThatClientsPublicKey()
+        {
+            using (var server = new Server(ipAddress: IPAddress.Loopback, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }))
+            {
+                server.Start();
+                using (var client1 = new Client(server, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }))
+                using (var client2 = new Client(server, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }))
+                using (var received1 = new ManualResetEventSlim(false))
+                using (var received2 = new ManualResetEventSlim(false))
+                {
+                    string text1 = null;
+                    string text2 = null;
+                    client1.DataArrived += (s, e) =>
+                    {
+                        text1 = Encoding.UTF8.GetString(e.Data);
+                        received1.Set();
+                    };
+                    client2.DataArrived += (s, e) =>
+                    {
+                        text2 = Encoding.UTF8.GetString(e.Data);
+                        received2.Set();
+                    };
+
+                    client1.Connect();
+                    client2.Connect();
+                    Assert.That(SpinWait.SpinUntil(() => server.ClientPublicKeys.Count == 2, 5000), Is.True);
+
+                    var socket1 = server.ConnectedClients.Keys.First(s => ((IPEndPoint)s.RemoteEndPoint).Port == client1.ListenerPortOfClient);
+                    var socket2 = server.ConnectedClients.Keys.First(s => ((IPEndPoint)s.RemoteEndPoint).Port == client2.ListenerPortOfClient);
+                    Assert.That(server.SendMessageToClient(socket1, "to-c1"), Is.True);
+                    Assert.That(server.SendMessageToClient(socket2, "to-c2"), Is.True);
+
+                    Assert.That(received1.Wait(5000), Is.True);
+                    Assert.That(received2.Wait(5000), Is.True);
+                    Assert.That(text1, Is.EqualTo("to-c1"));
+                    Assert.That(text2, Is.EqualTo("to-c2"));
                 }
                 server.Stop();
             }

@@ -82,7 +82,7 @@ namespace Mtf.Network
 
         public Task<bool> SendAsync(byte[] bytes, bool appendNewLine = false)
         {
-            return SocketSendHelper.SendAsync(Socket, bytes, appendNewLine, Encoding, MultiCipherEncryptionHandler);
+            return SocketSendHelper.SendAsync(Socket, bytes, appendNewLine, Encoding, GetEncryptionHandler(Socket));
         }
 
         public bool Send(Socket socket, string message, bool appendNewLine = false)
@@ -92,12 +92,20 @@ namespace Mtf.Network
 
         public Task<bool> SendAsync(Socket socket, string message, bool appendNewLine = false)
         {
-            return SocketSendHelper.SendAsync(socket, ConvertMessageToData(message, appendNewLine), appendNewLine, Encoding, MultiCipherEncryptionHandler);
+            return SocketSendHelper.SendAsync(socket, ConvertMessageToData(message, appendNewLine), appendNewLine, Encoding, GetEncryptionHandler(socket));
         }
 
         public bool Send(Socket socket, byte[] bytes, bool appendNewLine = false, bool encryptData = true)
         {
-            return SocketSendHelper.Send(socket, bytes, socket, appendNewLine, encryptData, Encoding, MultiCipherEncryptionHandler);
+            return SocketSendHelper.Send(socket, bytes, socket, appendNewLine, encryptData, Encoding, GetEncryptionHandler(socket));
+        }
+
+        /// <summary>
+        /// Returns the handler that encrypts data sent to <paramref name="socket"/>.
+        /// </summary>
+        protected virtual MultiCipherEncryptionHandler GetEncryptionHandler(Socket socket)
+        {
+            return MultiCipherEncryptionHandler;
         }
 
         protected void OnDataArrived(Socket socket, byte[] data)

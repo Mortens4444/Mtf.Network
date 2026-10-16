@@ -14,18 +14,18 @@ namespace Mtf.Network.Commands
         public void Execute(string message, Socket client, IServer server)
         {
             var rsaParams = ParsePublicKey(message);
-            server.ClientPublicKeys[client] = rsaParams;
 
-            if (server is Communicator communicator)
+            if (server is Server concreteServer)
             {
-                communicator.MultiCipherEncryptionHandler.SetPeerEncryptionKey(RsaCipher.RsaKeyHeader, new RsaCipher(rsaParams, true));
+                concreteServer.SetClientPublicKey(client, rsaParams);
 
                 // Answer only the client that sent its key. This runs on that client's read callback, so
                 // a slow or broken other client must not be able to stall or fail this handshake.
-                communicator.SendAsymmetricCiphersPublicKeys(client);
+                concreteServer.SendAsymmetricCiphersPublicKeys(client);
             }
             else
             {
+                server.ClientPublicKeys[client] = rsaParams;
                 server.SendAsymmetricCiphersPublicKeys();
             }
         }
