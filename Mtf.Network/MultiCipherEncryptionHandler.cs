@@ -15,6 +15,9 @@ namespace Mtf.Network
         private readonly ICipher[] decryptCiphers;
         private readonly ICipher[] encryptCiphers;
 
+        // True where encryptCiphers holds a peer cipher this handler created (SetPeerPublicKey) and so owns.
+        private readonly bool[] ownedPeerCiphers;
+
         public MultiCipherEncryptionHandler(ICipher[] ciphers)
         {
             // Both arrays are fresh ICipher[] copies: the caller's array may be a covariant one (e.g. an
@@ -22,6 +25,7 @@ namespace Mtf.Network
             // change what this handler encrypts or decrypts with.
             decryptCiphers = Copy(ciphers ?? Array.Empty<ICipher>());
             encryptCiphers = Copy(decryptCiphers);
+            ownedPeerCiphers = new bool[decryptCiphers.Length];
             Ciphers = Array.AsReadOnly(decryptCiphers);
         }
 
@@ -70,6 +74,7 @@ namespace Mtf.Network
 
         // Asymmetric ciphers must encrypt with the peer's public key so the peer can decrypt with
         // its own private key; this replaces this side's own-keyed instance once that key arrives.
+        // The cipher stays the caller's: this handler never disposes it, and ResetPeerEncryptionKeys keeps it.
         public bool SetPeerEncryptionKey(string header, ICipher encryptOnlyCipher)
         {
             if (encryptOnlyCipher == null)
@@ -82,7 +87,7 @@ namespace Mtf.Network
             {
                 if (encryptCiphers[i] is IAsymmetricCipher asymmetricCipher && asymmetricCipher.Header == header)
                 {
-                    ReplaceEncryptCipher(i, encryptOnlyCipher);
+                    ReplaceEncryptCipher(i, encryptOnlyCipher, false);
                     found = true;
                 }
             }
@@ -101,7 +106,7 @@ namespace Mtf.Network
             {
                 if (decryptCiphers[i] is RsaCipher ownCipher && ownCipher.Header == header)
                 {
-                    ReplaceEncryptCipher(i, new RsaCipher(publicKey, UsesOaepPadding(ownCipher)));
+                    ReplaceEncryptCipher(i, new RsaCipher(publicKey, UsesOaepPadding(ownCipher)), true);
                     found = true;
                 }
             }
@@ -109,23 +114,29 @@ namespace Mtf.Network
         }
 
         /// <summary>
-        /// Encrypts with this side's own ciphers again and disposes the peer ciphers set before.
+        /// Disposes the peer ciphers created by SetPeerPublicKey and encrypts with this side's own ciphers
+        /// in their place again. Ciphers passed to SetPeerEncryptionKey are left as they are.
         /// </summary>
         public void ResetPeerEncryptionKeys()
         {
             for (int i = 0; i < encryptCiphers.Length; i++)
             {
-                ReplaceEncryptCipher(i, decryptCiphers[i]);
+                if (ownedPeerCiphers[i])
+                {
+                    ReplaceEncryptCipher(i, decryptCiphers[i], false);
+                }
             }
         }
 
-        private void ReplaceEncryptCipher(int index, ICipher cipher)
+        private void ReplaceEncryptCipher(int index, ICipher cipher, bool owned)
         {
             var previous = encryptCiphers[index];
+            var previousOwned = ownedPeerCiphers[index];
             encryptCiphers[index] = cipher;
+            ownedPeerCiphers[index] = owned;
 
-            // A peer cipher belongs to this handler once set; the caller's own ciphers are not ours to dispose.
-            if (previous != decryptCiphers[index] && previous != cipher && previous is IDisposable disposable)
+            // Only peer ciphers created here are ours to dispose, never the caller's.
+            if (previousOwned && previous != cipher && previous is IDisposable disposable)
             {
                 disposable.Dispose();
             }

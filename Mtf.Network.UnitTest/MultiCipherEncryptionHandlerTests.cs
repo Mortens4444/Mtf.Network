@@ -2,8 +2,6 @@ using Mtf.Cryptography.AsymmetricCiphers;
 using Mtf.Cryptography.Interfaces;
 using Mtf.Cryptography.SymmetricCiphers;
 using NUnit.Framework;
-using NUnit.Framework.Constraints;
-using System;
 using System.Security.Cryptography;
 
 namespace Mtf.Network.UnitTest
@@ -69,34 +67,47 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
-        public void SetPeerEncryptionKey_DisposesThePreviousPeerCipher()
+        public void SetPeerEncryptionKey_NeverDisposesTheCallersCipher()
         {
             using (var ownCipher = new RsaCipher(CreateKey()))
+            using (var callerCipher = new RsaCipher(CreateKey()))
             {
                 var handler = new MultiCipherEncryptionHandler(new ICipher[] { ownCipher });
-                var firstPeerCipher = new RsaCipher(CreateKey());
 
-                handler.SetPeerEncryptionKey(RsaCipher.RsaKeyHeader, firstPeerCipher);
-                handler.SetPeerEncryptionKey(RsaCipher.RsaKeyHeader, new RsaCipher(CreateKey()));
+                handler.SetPeerEncryptionKey(RsaCipher.RsaKeyHeader, callerCipher);
+                handler.SetPeerPublicKey(RsaCipher.RsaKeyHeader, CreateKey());
 
-                Assert.That(new ActualValueDelegate<byte[]>(() => firstPeerCipher.Encrypt(new byte[] { 1 })), Throws.TypeOf<ObjectDisposedException>());
+                Assert.That(callerCipher.Encrypt(new byte[] { 1 }), Is.Not.Null);
             }
         }
 
         [Test]
-        public void ResetPeerEncryptionKeys_RestoresOwnCipherAndDisposesPeerCipher()
+        public void ResetPeerEncryptionKeys_RestoresOwnCipher_AfterSetPeerPublicKey()
         {
             using (var ownCipher = new RsaCipher(CreateKey()))
             {
                 var handler = new MultiCipherEncryptionHandler(new ICipher[] { ownCipher });
-                var peerCipher = new RsaCipher(CreateKey());
-                handler.SetPeerEncryptionKey(RsaCipher.RsaKeyHeader, peerCipher);
+                handler.SetPeerPublicKey(RsaCipher.RsaKeyHeader, CreateKey());
 
                 handler.ResetPeerEncryptionKeys();
 
                 Assert.That(ownCipher.Decrypt(handler.Encrypt(new byte[] { 1, 2, 3 })), Is.EqualTo(new byte[] { 1, 2, 3 }));
-                Assert.That(new ActualValueDelegate<byte[]>(() => peerCipher.Encrypt(new byte[] { 1 })), Throws.TypeOf<ObjectDisposedException>());
-                Assert.That(ownCipher.Encrypt(new byte[] { 1 }), Is.Not.Null);
+            }
+        }
+
+        [Test]
+        public void ResetPeerEncryptionKeys_KeepsTheCallersCipher()
+        {
+            var peerKey = CreateKey();
+            using (var ownCipher = new RsaCipher(CreateKey()))
+            using (var callerCipher = new RsaCipher(peerKey))
+            {
+                var handler = new MultiCipherEncryptionHandler(new ICipher[] { ownCipher });
+                handler.SetPeerEncryptionKey(RsaCipher.RsaKeyHeader, callerCipher);
+
+                handler.ResetPeerEncryptionKeys();
+
+                Assert.That(callerCipher.Decrypt(handler.Encrypt(new byte[] { 1, 2, 3 })), Is.EqualTo(new byte[] { 1, 2, 3 }));
             }
         }
 
