@@ -1,7 +1,0 @@
-BeginConnect(System.String host, Int32 port, System.AsyncCallback requestCallback, System.Object state)
-Connect(System.Net.Sockets.Socket socket, System.String serverIp, UInt16 serverPort, Int32 timeoutMs, GetLocalIpAddressesCallback getLocalIpAddressesCallback)
-</_/Mtf.Network/Client.cs, Line: 50>
-Connect()
-BtnSendToServer_Click(System.Object sender, System.EventArgs e)
-System.InvalidOperationException - BeginConnect cannot be called while another asynchronous operation is in progress on the same Socket.
-
