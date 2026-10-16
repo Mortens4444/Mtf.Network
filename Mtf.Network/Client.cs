@@ -15,13 +15,21 @@ namespace Mtf.Network
 {
     public class Client : Communicator
     {
-        private Task receiverTask;
-        private readonly ManualResetEventSlim peerKeyExchangeCompleted = new ManualResetEventSlim(true);
         private const int MaxPeerKeyFrameLength = 64 * 1024;
 
-        private volatile bool awaitingPeerKey;
-        private volatile bool peerKeyReceived;
-        private byte[] pendingPeerKeyFrame;
+        private Task receiverTask;
+
+        /// <summary>
+        /// State of one connection's key exchange. Every Connect() gets its own, so a receiver left over from an
+        /// earlier connection can never end or feed the key exchange of a newer one.
+        /// </summary>
+        private sealed class PeerKeyExchange
+        {
+            public readonly ManualResetEventSlim Completed = new ManualResetEventSlim(false);
+            public volatile bool Awaiting = true;
+            public volatile bool KeyReceived;
+            public byte[] PendingFrame;
+        }
 
         public Client(Server server, AddressFamily addressFamily = AddressFamily.InterNetwork,
             SocketType socketType = SocketType.Stream,
@@ -63,35 +71,36 @@ namespace Mtf.Network
                 MultiCipherEncryptionHandler.ResetPeerEncryptionKeys();
 
                 var exchangeKeys = ExchangeAsymmetricKeys && MultiCipherEncryptionHandler.Ciphers.Any(c => c is IAsymmetricCipher);
-                if (exchangeKeys)
-                {
-                    pendingPeerKeyFrame = null;
-                    peerKeyReceived = false;
-                    awaitingPeerKey = true;
-                    peerKeyExchangeCompleted.Reset();
-                }
+                var keyExchange = exchangeKeys ? new PeerKeyExchange() : null;
 
                 CancellationTokenSource = new CancellationTokenSource();
                 Socket.Connect(ServerHostnameOrIPAddress, ListenerPortOfServer, Timeout, NetUtils.GetLocalIPAddresses);
 
                 var socket = Socket;
                 var cancellationToken = CancellationTokenSource.Token;
-                receiverTask = Task.Run(() => Receiver(socket, cancellationToken), cancellationToken);
+                receiverTask = Task.Run(() => Receiver(socket, keyExchange, cancellationToken), cancellationToken);
 
                 // Don't let the caller send data until the server's public key has been received;
                 // otherwise every message would be encrypted with our own key, which the server cannot decrypt.
-                if (exchangeKeys)
+                if (keyExchange != null)
                 {
                     SendAsymmetricCiphersPublicKeys();
+                    WaitForPeerKey(keyExchange);
+                }
+            }
+        }
 
-                    var signaled = peerKeyExchangeCompleted.Wait(Timeout);
-                    if (!peerKeyReceived)
-                    {
-                        AbortConnection();
-                        throw signaled
-                            ? new IOException("Key exchange failed: the server closed the connection or sent an invalid public key.")
-                            : (Exception)new TimeoutException($"The server did not send its public key within {Timeout} ms.");
-                    }
+        private void WaitForPeerKey(PeerKeyExchange keyExchange)
+        {
+            using (keyExchange.Completed)
+            {
+                var signaled = keyExchange.Completed.Wait(Timeout);
+                if (!keyExchange.KeyReceived)
+                {
+                    AbortConnection();
+                    throw signaled
+                        ? new IOException("Key exchange failed: the server closed the connection or sent an invalid public key.")
+                        : (Exception)new TimeoutException($"The server did not send its public key within {Timeout} ms.");
                 }
             }
         }
@@ -107,6 +116,9 @@ namespace Mtf.Network
         {
             if (Socket.Connected)
             {
+                // Stop this connection's receiver: the socket is reused by the next Connect(), and the old
+                // receiver must not go on reading the new connection.
+                CancellationTokenSource?.Cancel();
                 Socket.Disconnect(true);
             }
         }
@@ -120,7 +132,6 @@ namespace Mtf.Network
                 var disposeTask = Task.WhenAny(receiverTask, Task.Delay(Constants.DisposeTimeout));
                 disposeTask.Wait();
             }
-            peerKeyExchangeCompleted.Dispose();
             MultiCipherEncryptionHandler.ResetPeerEncryptionKeys();
         }
 
@@ -137,7 +148,7 @@ namespace Mtf.Network
             }
         }
 
-        private void Receiver(Socket socket, CancellationToken cancellationToken)
+        private void Receiver(Socket socket, PeerKeyExchange keyExchange, CancellationToken cancellationToken)
         {
             if (socket == null)
             {
@@ -145,7 +156,7 @@ namespace Mtf.Network
             }
 
             var receiveBuffer = new byte[BufferSize];
-            while (socket.IsSocketConnected())
+            while (!cancellationToken.IsCancellationRequested && socket.IsSocketConnected())
             {
                 try
                 {
@@ -157,9 +168,9 @@ namespace Mtf.Network
 
                         // Only a client that sent its own key expects one back; anything else is plain data,
                         // even if it happens to start with the key header.
-                        if (awaitingPeerKey)
+                        if (keyExchange != null && keyExchange.Awaiting)
                         {
-                            receivedData = ReadPeerKeyFrame(receivedData);
+                            receivedData = ReadPeerKeyFrame(keyExchange, receivedData);
                         }
 
                         if (receivedData.Length > 0)
@@ -186,23 +197,23 @@ namespace Mtf.Network
             }
 
             // Wake a Connect() that is still waiting for the server's key.
-            if (awaitingPeerKey)
+            if (keyExchange != null && keyExchange.Awaiting)
             {
-                EndPeerKeyExchange(false);
+                EndPeerKeyExchange(keyExchange, false);
             }
         }
 
-        private void EndPeerKeyExchange(bool keyReceived)
+        private static void EndPeerKeyExchange(PeerKeyExchange keyExchange, bool keyReceived)
         {
-            peerKeyReceived = keyReceived;
-            awaitingPeerKey = false;
+            keyExchange.KeyReceived = keyReceived;
+            keyExchange.Awaiting = false;
             try
             {
-                peerKeyExchangeCompleted.Set();
+                keyExchange.Completed.Set();
             }
             catch (ObjectDisposedException)
             {
-                // The client was disposed meanwhile; nobody is waiting any more.
+                // Connect() stopped waiting already (timed out); nobody is waiting any more.
             }
         }
 
@@ -210,10 +221,10 @@ namespace Mtf.Network
         /// Collects the server's key frame, which TCP may split across reads or join with the data after it.
         /// Returns the received bytes that are not part of the frame.
         /// </summary>
-        private byte[] ReadPeerKeyFrame(byte[] data)
+        private byte[] ReadPeerKeyFrame(PeerKeyExchange keyExchange, byte[] data)
         {
-            var buffer = pendingPeerKeyFrame == null ? data : Concat(pendingPeerKeyFrame, data);
-            pendingPeerKeyFrame = null;
+            var buffer = keyExchange.PendingFrame == null ? data : Concat(keyExchange.PendingFrame, data);
+            keyExchange.PendingFrame = null;
 
             var header = Encoding.GetBytes(RsaCipher.RsaKeyHeader);
             if (!Matches(buffer, 0, header, Math.Min(header.Length, buffer.Length)))
@@ -227,12 +238,12 @@ namespace Mtf.Network
             {
                 if (buffer.Length <= MaxPeerKeyFrameLength)
                 {
-                    pendingPeerKeyFrame = buffer;
+                    keyExchange.PendingFrame = buffer;
                     return Array.Empty<byte>();
                 }
 
                 OnErrorOccurred(new InvalidDataException($"The server's public key frame is longer than {MaxPeerKeyFrameLength} bytes."));
-                EndPeerKeyExchange(false);
+                EndPeerKeyExchange(keyExchange, false);
                 return Array.Empty<byte>();
             }
 
@@ -240,12 +251,12 @@ namespace Mtf.Network
             {
                 var rsaParams = RsaKeyCommand.ParsePublicKey(Encoding.GetString(buffer, 0, end));
                 MultiCipherEncryptionHandler.SetPeerPublicKey(RsaCipher.RsaKeyHeader, rsaParams);
-                EndPeerKeyExchange(true);
+                EndPeerKeyExchange(keyExchange, true);
             }
             catch (Exception ex) when (ex is FormatException || ex is ArgumentException || ex is IOException)
             {
                 OnErrorOccurred(ex);
-                EndPeerKeyExchange(false);
+                EndPeerKeyExchange(keyExchange, false);
             }
 
             var restStart = end + terminator.Length;

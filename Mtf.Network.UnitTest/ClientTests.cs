@@ -139,6 +139,26 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
+        public void Connect_AfterFailedKeyExchange_CanConnectAgain()
+        {
+            using (var silentServer = new FakeTcpServer())
+            using (var server = new Server(ipAddress: System.Net.IPAddress.Loopback, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }))
+            {
+                server.Start();
+                using (var client = new Client("127.0.0.1", silentServer.Port, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }) { Timeout = 500 })
+                {
+                    Assert.That(new TestDelegate(client.Connect), Throws.TypeOf<TimeoutException>());
+
+                    client.ListenerPortOfServer = server.ListenerPortOfServer;
+                    client.Connect();
+
+                    Assert.That(SpinWait.SpinUntil(() => server.ClientPublicKeys.Count == 1, 5000), Is.True);
+                }
+                server.Stop();
+            }
+        }
+
+        [Test]
         public void Receiver_Stops_WhenPeerClosesGracefully()
         {
             var server = new FakeTcpServer();
