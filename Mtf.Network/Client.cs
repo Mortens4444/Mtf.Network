@@ -16,6 +16,7 @@ namespace Mtf.Network
     {
         private Task receiverTask;
         private readonly ManualResetEventSlim peerKeyExchangeCompleted = new ManualResetEventSlim(true);
+        private volatile bool awaitingPeerKey;
 
         public Client(Server server, AddressFamily addressFamily = AddressFamily.InterNetwork,
             SocketType socketType = SocketType.Stream,
@@ -49,6 +50,7 @@ namespace Mtf.Network
                 var hasAsymmetricCipher = MultiCipherEncryptionHandler.Ciphers.Any(c => c is IAsymmetricCipher);
                 if (hasAsymmetricCipher)
                 {
+                    awaitingPeerKey = true;
                     peerKeyExchangeCompleted.Reset();
                 }
 
@@ -122,11 +124,13 @@ namespace Mtf.Network
                         var receivedData = new byte[num];
                         Array.Copy(receiveBuffer, receivedData, num);
 
-                        var message = Encoding.GetString(receivedData);
-                        if (message.StartsWith(RsaCipher.RsaKeyHeader, StringComparison.InvariantCulture))
+                        // Only a client that sent its own key expects one back; anything else is plain data,
+                        // even if it happens to start with the key header.
+                        if (awaitingPeerKey && StartsWith(receivedData, Encoding.GetBytes(RsaCipher.RsaKeyHeader)))
                         {
-                            var rsaParams = RsaKeyCommand.ParsePublicKey(message);
+                            var rsaParams = RsaKeyCommand.ParsePublicKey(Encoding.GetString(receivedData));
                             MultiCipherEncryptionHandler.SetPeerPublicKey(RsaCipher.RsaKeyHeader, rsaParams);
+                            awaitingPeerKey = false;
                             peerKeyExchangeCompleted.Set();
                         }
                         else
@@ -151,6 +155,23 @@ namespace Mtf.Network
                     break;
                 }
             }
+        }
+
+        private static bool StartsWith(byte[] data, byte[] prefix)
+        {
+            if (data.Length < prefix.Length)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < prefix.Length; i++)
+            {
+                if (data[i] != prefix[i])
+                {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 }

@@ -4,6 +4,8 @@ using NUnit.Framework.Constraints;
 using System;
 using System.Diagnostics;
 using System.Reflection;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Mtf.Network.UnitTest
@@ -28,6 +30,29 @@ namespace Mtf.Network.UnitTest
                 server.Dispose();
 
                 Assert.That(GetReceiverTask(client).Wait(5000), Is.True);
+            }
+        }
+
+        [Test]
+        public void DataStartingWithKeyHeader_IsDeliveredAsData_WhenNoKeyIsExpected()
+        {
+            using (var server = new FakeTcpServer())
+            using (var client = new Client("127.0.0.1", server.Port))
+            using (var received = new ManualResetEventSlim(false))
+            {
+                string text = null;
+                client.DataArrived += (s, e) =>
+                {
+                    text = Encoding.UTF8.GetString(e.Data);
+                    received.Set();
+                };
+                client.Connect();
+                server.AcceptOne();
+
+                server.Send("RSA key: is what the doc says");
+
+                Assert.That(received.Wait(5000), Is.True);
+                Assert.That(text, Is.EqualTo("RSA key: is what the doc says"));
             }
         }
 
