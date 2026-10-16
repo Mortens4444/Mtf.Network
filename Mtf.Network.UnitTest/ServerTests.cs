@@ -1,6 +1,9 @@
+using Mtf.Cryptography.AsymmetricCiphers;
+using Mtf.Cryptography.Interfaces;
 using NUnit.Framework;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
@@ -9,6 +12,14 @@ namespace Mtf.Network.UnitTest
     [TestFixture]
     public class ServerTests
     {
+        private static RSAParameters CreateKey()
+        {
+            using (var rsa = new RSACng(2048))
+            {
+                return rsa.ExportParameters(true);
+            }
+        }
+
         [Test]
         public void Stop_BeforeStart_DoesNotThrow()
         {
@@ -188,6 +199,25 @@ namespace Mtf.Network.UnitTest
                     client.Disconnect();
 
                     Assert.That(SpinWait.SpinUntil(() => server.ConnectedClients.Count == 0, 5000), Is.True);
+                }
+                server.Stop();
+            }
+        }
+
+        [Test]
+        public void ClientDisconnect_RemovesClientPublicKey()
+        {
+            using (var server = new Server(ipAddress: IPAddress.Loopback, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }))
+            {
+                server.Start();
+                using (var client = new Client(server, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }))
+                {
+                    client.Connect();
+                    Assert.That(SpinWait.SpinUntil(() => server.ClientPublicKeys.Count == 1, 5000), Is.True);
+
+                    client.Dispose();
+
+                    Assert.That(SpinWait.SpinUntil(() => server.ConnectedClients.IsEmpty && server.ClientPublicKeys.IsEmpty, 5000), Is.True);
                 }
                 server.Stop();
             }

@@ -177,14 +177,14 @@ namespace Mtf.Network
                     else
                     {
                         Console.WriteLine($"{nameof(Server)} {nameof(ServerReadCallback)} - Client {clientSocket?.RemoteEndPoint} disconnected gracefully.");
-                        ConnectedClients.TryRemove(clientSocket, out _);
+                        RemoveClient(clientSocket);
                         clientSocket.CloseSocket();
                     }
                 }
                 else
                 {
                     Console.Error.WriteLine($"{nameof(Server)} {nameof(ServerReadCallback)} - Client {clientSocket?.RemoteEndPoint} detected as disconnected before EndReceive.");
-                    ConnectedClients.TryRemove(clientSocket, out _);
+                    RemoveClient(clientSocket);
                     clientSocket.CloseSocket();
                 }
             }
@@ -194,13 +194,13 @@ namespace Mtf.Network
                     ex.SocketErrorCode == SocketError.Shutdown) // WSANOTINITIALISED
             {
                 Console.Error.WriteLine($"{nameof(Server)} {nameof(ServerReadCallback)} - Client {clientSocket?.RemoteEndPoint} disconnected abruptly (Error: {ex.SocketErrorCode}).");
-                ConnectedClients.TryRemove(clientSocket, out _);
+                RemoveClient(clientSocket);
                 clientSocket.CloseSocket();
                 OnErrorOccurred(ex);
             }
             catch (ObjectDisposedException ex)
             {
-                ConnectedClients.TryRemove(clientSocket, out _);
+                RemoveClient(clientSocket);
                 if (!cts.IsCancellationRequested)
                 {
                     Console.Error.WriteLine($"{nameof(Server)} {nameof(ServerReadCallback)} - A client socket was already disposed.");
@@ -210,7 +210,7 @@ namespace Mtf.Network
             catch (Exception ex) 
             {
                 Console.Error.WriteLine($"Error reading from client {clientSocket?.RemoteEndPoint}: {ex.Message}");
-                ConnectedClients.TryRemove(clientSocket, out _);
+                RemoveClient(clientSocket);
                 clientSocket.CloseSocket();
                 OnErrorOccurred(ex);
             }
@@ -224,6 +224,14 @@ namespace Mtf.Network
                 client.CloseSocket();
             }
             ConnectedClients.Clear();
+            ClientPublicKeys.Clear();
+        }
+
+        private string RemoveClient(Socket clientSocket)
+        {
+            ClientPublicKeys.TryRemove(clientSocket, out _);
+            ConnectedClients.TryRemove(clientSocket, out var clientEndPoint);
+            return clientEndPoint;
         }
 
         public bool SendBytesToAllClients(byte[] data, bool appendNewLine = false)
@@ -237,7 +245,7 @@ namespace Mtf.Network
                 }
                 catch (Exception ex)
                 {
-                    ConnectedClients.TryRemove(clientSocket, out var value);
+                    var value = RemoveClient(clientSocket);
                     if (Logger != null)
                     {
                         LogErrorAction(Logger, this, $"Sending data failed to {value}", ex);
