@@ -52,7 +52,7 @@ namespace Mtf.Network.UnitTest
         public void List_WithoutMessage_SendsBareListCommand()
         {
             client.List();
-            Assert.That(server.ReceiveText(), Is.EqualTo("LIST"));
+            Assert.That(server.ReceiveText(), Is.EqualTo("LIST\r\n"));
         }
 
         [Test]
@@ -87,7 +87,7 @@ namespace Mtf.Network.UnitTest
         public void Uidl_WithoutMessage_SendsBareUidlCommand()
         {
             client.Uidl();
-            Assert.That(server.ReceiveText(), Is.EqualTo("UIDL"));
+            Assert.That(server.ReceiveText(), Is.EqualTo("UIDL\r\n"));
         }
 
         [Test]

@@ -14,7 +14,7 @@ namespace Mtf.Network
 
         public void Pass(string password) => Send($"PASS {password}\r\n");
 
-        public void List(string message = null) => Send(String.IsNullOrEmpty(message) ? "LIST" : $"LIST {message}\r\n");
+        public void List(string message = null) => Send(String.IsNullOrEmpty(message) ? "LIST\r\n" : $"LIST {message}\r\n");
 
         public void Retrieve(string message) => Send($"RETR {message}\r\n");
 
@@ -22,7 +22,7 @@ namespace Mtf.Network
 
         public void Apop(string name, string digest) => Send($"APOP {name} {digest}\r\n");
 
-        public void Uidl(string message = null) => Send(String.IsNullOrEmpty(message) ? "UIDL" : $"UIDL {message}\r\n");
+        public void Uidl(string message = null) => Send(String.IsNullOrEmpty(message) ? "UIDL\r\n" : $"UIDL {message}\r\n");
 
         public void Top(string message, ushort n) => Send($"TOP {message} {n}\r\n");
 
