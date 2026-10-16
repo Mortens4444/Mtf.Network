@@ -12,30 +12,64 @@ namespace Mtf.Network.Services
 {
     public sealed class WindowsBluetoothServerService : Disposable, IBluetoothServerService, IAsyncDisposable
     {
+        private readonly object stateLock = new object();
         private RfcommServiceProvider provider;
         private StreamSocketListener listener;
         private BluetoothConnection connection;
         private CancellationToken listenCancellationToken;
 
+        // Incremented by every stop, so a StartListeningAsync that was still awaiting knows it was superseded.
+        private int listenGeneration;
+        private bool disposed;
+
         public event EventHandler<BluetoothMessageReceivedEventArgs> MessageReceived;
 
         public async Task StartListeningAsync(CancellationToken cancellationToken = default)
         {
-            StopInternal();
-            listenCancellationToken = cancellationToken;
+            int generation;
+            lock (stateLock)
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
 
-            provider = await RfcommServiceProvider.CreateAsync(RfcommServiceId.SerialPort)
+                StopInternal();
+                generation = listenGeneration;
+                listenCancellationToken = cancellationToken;
+            }
+
+            var newProvider = await RfcommServiceProvider.CreateAsync(RfcommServiceId.SerialPort)
                 .AsTask(cancellationToken).ConfigureAwait(false);
 
-            listener = new StreamSocketListener();
-            listener.ConnectionReceived += OnConnectionReceived;
+            var newListener = new StreamSocketListener();
+            var started = false;
+            try
+            {
+                newListener.ConnectionReceived += OnConnectionReceived;
 
-            await listener.BindServiceNameAsync(
-                provider.ServiceId.AsString(),
-                SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication)
-                .AsTask(cancellationToken).ConfigureAwait(false);
+                await newListener.BindServiceNameAsync(
+                    newProvider.ServiceId.AsString(),
+                    SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication)
+                    .AsTask(cancellationToken).ConfigureAwait(false);
 
-            provider.StartAdvertising(listener);
+                lock (stateLock)
+                {
+                    // Stop, Dispose or a newer StartListeningAsync ran while this one was awaiting.
+                    if (generation == listenGeneration)
+                    {
+                        newProvider.StartAdvertising(newListener);
+                        provider = newProvider;
+                        listener = newListener;
+                        started = true;
+                    }
+                }
+            }
+            finally
+            {
+                if (!started)
+                {
+                    newListener.ConnectionReceived -= OnConnectionReceived;
+                    newListener.Dispose();
+                }
+            }
         }
 
         private async void OnConnectionReceived(
@@ -55,7 +89,18 @@ namespace Mtf.Network.Services
                     return;
                 }
 
-                Interlocked.Exchange(ref connection, newConnection)?.Dispose();
+                BluetoothConnection previousConnection;
+                lock (stateLock)
+                {
+                    // The listener was stopped (or replaced) while this connection was being accepted.
+                    if (sender != listener)
+                    {
+                        newConnection.Dispose();
+                        return;
+                    }
+                    previousConnection = Interlocked.Exchange(ref connection, newConnection);
+                }
+                previousConnection?.Dispose();
 
                 try
                 {
@@ -123,23 +168,32 @@ namespace Mtf.Network.Services
 
         protected override void DisposeManagedResources()
         {
-            StopInternal();
+            lock (stateLock)
+            {
+                disposed = true;
+                StopInternal();
+            }
         }
 
         private void StopInternal()
         {
-            if (listener != null)
+            lock (stateLock)
             {
-                listener.ConnectionReceived -= OnConnectionReceived;
+                listenGeneration++;
+
+                if (listener != null)
+                {
+                    listener.ConnectionReceived -= OnConnectionReceived;
+                }
+
+                provider?.StopAdvertising();
+                provider = null;
+
+                DisconnectClientInternal();
+
+                listener?.Dispose();
+                listener = null;
             }
-
-            provider?.StopAdvertising();
-            provider = null;
-
-            DisconnectClientInternal();
-
-            listener?.Dispose();
-            listener = null;
         }
 
         private void DisconnectClientInternal()
