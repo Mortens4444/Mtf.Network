@@ -109,9 +109,10 @@ namespace Mtf.Network
 
                 state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
             }
-            catch (ObjectDisposedException) when (cts.IsCancellationRequested)
+            catch (Exception ex) when (cts.IsCancellationRequested && (ex is ObjectDisposedException || ex is SocketException))
             {
-                // This generation's listener was stopped while an accept was pending; do not re-arm.
+                // This generation's listener was stopped while an accept was pending (.NET Framework throws
+                // ObjectDisposedException, .NET 8 SocketException(OperationAborted)); do not re-arm.
                 return;
             }
             catch (Exception ex)
@@ -124,6 +125,10 @@ namespace Mtf.Network
                 try
                 {
                     socket.BeginAccept(nextAr => AcceptCallback(nextAr, socket, cts), null);
+                }
+                catch (ObjectDisposedException) when (cts.IsCancellationRequested)
+                {
+                    // Stop() closed the listener between the cancellation check and BeginAccept.
                 }
                 catch (Exception ex)
                 {
