@@ -289,5 +289,41 @@ namespace Mtf.Network.UnitTest
                 server.Stop();
             }
         }
+
+        [Test]
+        public void KeyExchange_WithPkcs1Padding_ExchangesDataBothWays()
+        {
+            using (var server = new Server(ipAddress: IPAddress.Loopback, ciphers: new ICipher[] { new RsaCipher(CreateKey(), useOaepPadding: false) }))
+            using (var serverReceived = new ManualResetEventSlim(false))
+            {
+                string serverText = null;
+                server.DataArrived += (s, e) =>
+                {
+                    serverText = Encoding.UTF8.GetString(e.Data);
+                    server.SendMessageToClient(e.Socket, "pong");
+                    serverReceived.Set();
+                };
+                server.Start();
+                using (var client = new Client(server, ciphers: new ICipher[] { new RsaCipher(CreateKey(), useOaepPadding: false) }))
+                using (var clientReceived = new ManualResetEventSlim(false))
+                {
+                    string clientText = null;
+                    client.DataArrived += (s, e) =>
+                    {
+                        clientText = Encoding.UTF8.GetString(e.Data);
+                        clientReceived.Set();
+                    };
+
+                    client.Connect();
+                    Assert.That(client.Send("ping"), Is.True);
+
+                    Assert.That(serverReceived.Wait(5000), Is.True);
+                    Assert.That(clientReceived.Wait(5000), Is.True);
+                    Assert.That(serverText, Is.EqualTo("ping"));
+                    Assert.That(clientText, Is.EqualTo("pong"));
+                }
+                server.Stop();
+            }
+        }
     }
 }

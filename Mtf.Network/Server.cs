@@ -91,9 +91,8 @@ namespace Mtf.Network
 
             // Each client gets its own handler: the server-wide one is shared by every connection, so
             // storing a client's key there would encrypt every client's traffic with the last key received.
-            var handler = new MultiCipherEncryptionHandler(MultiCipherEncryptionHandler.Ciphers.ToArray());
-            handler.SetPeerEncryptionKey(RsaCipher.RsaKeyHeader, new RsaCipher(publicKey, true));
-            clientEncryptionHandlers[clientSocket] = handler;
+            var handler = clientEncryptionHandlers.GetOrAdd(clientSocket, _ => new MultiCipherEncryptionHandler(MultiCipherEncryptionHandler.Ciphers.ToArray()));
+            handler.SetPeerPublicKey(RsaCipher.RsaKeyHeader, publicKey);
         }
 
         protected override MultiCipherEncryptionHandler GetEncryptionHandler(Socket socket)
@@ -253,13 +252,20 @@ namespace Mtf.Network
             }
             ConnectedClients.Clear();
             ClientPublicKeys.Clear();
+            foreach (var handler in clientEncryptionHandlers.Values)
+            {
+                handler.ResetPeerEncryptionKeys();
+            }
             clientEncryptionHandlers.Clear();
         }
 
         private string RemoveClient(Socket clientSocket)
         {
             ClientPublicKeys.TryRemove(clientSocket, out _);
-            clientEncryptionHandlers.TryRemove(clientSocket, out _);
+            if (clientEncryptionHandlers.TryRemove(clientSocket, out var handler))
+            {
+                handler.ResetPeerEncryptionKeys();
+            }
             ConnectedClients.TryRemove(clientSocket, out var clientEndPoint);
             return clientEndPoint;
         }

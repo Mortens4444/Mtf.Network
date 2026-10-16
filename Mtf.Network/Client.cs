@@ -88,6 +88,7 @@ namespace Mtf.Network
                 disposeTask.Wait();
             }
             peerKeyExchangeCompleted.Dispose();
+            MultiCipherEncryptionHandler.ResetPeerEncryptionKeys();
         }
 
         private void CreateSocket()
@@ -125,7 +126,7 @@ namespace Mtf.Network
                         if (message.StartsWith(RsaCipher.RsaKeyHeader, StringComparison.InvariantCulture))
                         {
                             var rsaParams = RsaKeyCommand.ParsePublicKey(message);
-                            MultiCipherEncryptionHandler.SetPeerEncryptionKey(RsaCipher.RsaKeyHeader, new RsaCipher(rsaParams, true));
+                            MultiCipherEncryptionHandler.SetPeerPublicKey(RsaCipher.RsaKeyHeader, rsaParams);
                             peerKeyExchangeCompleted.Set();
                         }
                         else

@@ -1,12 +1,17 @@
+using Mtf.Cryptography.AsymmetricCiphers;
 using Mtf.Cryptography.Interfaces;
 using Mtf.Network.Interfaces;
 using System;
 using System.Collections.Generic;
+using System.Reflection;
+using System.Security.Cryptography;
 
 namespace Mtf.Network
 {
     public class MultiCipherEncryptionHandler : IEncryptionHandler
     {
+        private static readonly FieldInfo RsaPaddingField = typeof(RsaCipher).GetField("padding", BindingFlags.Instance | BindingFlags.NonPublic);
+
         private readonly ICipher[] decryptCiphers;
         private readonly ICipher[] encryptCiphers;
 
@@ -77,11 +82,59 @@ namespace Mtf.Network
             {
                 if (encryptCiphers[i] is IAsymmetricCipher asymmetricCipher && asymmetricCipher.Header == header)
                 {
-                    encryptCiphers[i] = encryptOnlyCipher;
+                    ReplaceEncryptCipher(i, encryptOnlyCipher);
                     found = true;
                 }
             }
             return found;
+        }
+
+        /// <summary>
+        /// Encrypts with the peer's RSA public key from now on, using the same padding as this side's own
+        /// RSA cipher (the peer is expected to be configured alike). Returns false if there is no RSA
+        /// cipher with the given header.
+        /// </summary>
+        public bool SetPeerPublicKey(string header, RSAParameters publicKey)
+        {
+            var found = false;
+            for (int i = 0; i < decryptCiphers.Length; i++)
+            {
+                if (decryptCiphers[i] is RsaCipher ownCipher && ownCipher.Header == header)
+                {
+                    ReplaceEncryptCipher(i, new RsaCipher(publicKey, UsesOaepPadding(ownCipher)));
+                    found = true;
+                }
+            }
+            return found;
+        }
+
+        /// <summary>
+        /// Encrypts with this side's own ciphers again and disposes the peer ciphers set before.
+        /// </summary>
+        public void ResetPeerEncryptionKeys()
+        {
+            for (int i = 0; i < encryptCiphers.Length; i++)
+            {
+                ReplaceEncryptCipher(i, decryptCiphers[i]);
+            }
+        }
+
+        private void ReplaceEncryptCipher(int index, ICipher cipher)
+        {
+            var previous = encryptCiphers[index];
+            encryptCiphers[index] = cipher;
+
+            // A peer cipher belongs to this handler once set; the caller's own ciphers are not ours to dispose.
+            if (previous != decryptCiphers[index] && previous != cipher && previous is IDisposable disposable)
+            {
+                disposable.Dispose();
+            }
+        }
+
+        // RsaCipher does not expose its padding mode; fall back to its default (OAEP) if it cannot be read.
+        private static bool UsesOaepPadding(RsaCipher cipher)
+        {
+            return !(RsaPaddingField?.GetValue(cipher) is RSAEncryptionPadding padding) || padding.Mode == RSAEncryptionPaddingMode.Oaep;
         }
 
         private static ICipher[] Copy(ICipher[] source)
