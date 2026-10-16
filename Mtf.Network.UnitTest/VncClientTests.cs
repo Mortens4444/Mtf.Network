@@ -7,12 +7,6 @@ namespace Mtf.Network.UnitTest
     [TestFixture]
     public class VncClientTests
     {
-        // VncClient.Stop() calls the underlying Client.Disconnect() before Dispose() runs, which
-        // leaves the background Receiver() thread's blocking Socket.Receive() with nothing to ever
-        // unblock it (Communicator.DisposeManagedResources() skips CloseSocket() once already
-        // disconnected) - a real ~2-minute hang on teardown. Disposing the fake server first closes
-        // the connection from the network side instead, which does reliably unblock that thread.
-
         [Test]
         public void Start_ConnectsAndSendsGetScreenRecorderPortCommand()
         {

@@ -118,11 +118,9 @@ namespace Mtf.Network
 
         protected override void DisposeManagedResources()
         {
-            if (Socket.IsSocketConnected())
-            {
-                Socket.CloseSocket();
-                Socket = null;
-            }
+            // Close even when no longer connected (e.g. after Disconnect()), or the handle leaks.
+            Socket.CloseSocket();
+            Socket = null;
         }
 
         protected static string TransformMessage(string message, bool appendNewLine)

@@ -55,7 +55,9 @@ namespace Mtf.Network
                 CancellationTokenSource = new CancellationTokenSource();
                 Socket.Connect(ServerHostnameOrIPAddress, ListenerPortOfServer, Timeout, NetUtils.GetLocalIPAddresses);
 
-                receiverTask = Task.Run(Receiver, CancellationTokenSource.Token);
+                var socket = Socket;
+                var cancellationToken = CancellationTokenSource.Token;
+                receiverTask = Task.Run(() => Receiver(socket, cancellationToken), cancellationToken);
 
                 SendAsymmetricCiphersPublicKeys();
 
@@ -78,13 +80,14 @@ namespace Mtf.Network
 
         protected override void DisposeManagedResources()
         {
+            // Close the socket first: that is what unblocks the receiver's pending Socket.Receive().
+            base.DisposeManagedResources();
             if (receiverTask != null)
             {
                 var disposeTask = Task.WhenAny(receiverTask, Task.Delay(Constants.DisposeTimeout));
                 disposeTask.Wait();
             }
             peerKeyExchangeCompleted.Dispose();
-            base.DisposeManagedResources();
         }
 
         private void CreateSocket()
@@ -100,19 +103,19 @@ namespace Mtf.Network
             }
         }
 
-        private void Receiver()
+        private void Receiver(Socket socket, CancellationToken cancellationToken)
         {
-            if (Socket == null)
+            if (socket == null)
             {
                 throw new InvalidOperationException("Socket is not initialized.");
             }
 
             var receiveBuffer = new byte[BufferSize];
-            while (Socket.IsSocketConnected())
+            while (socket.IsSocketConnected())
             {
                 try
                 {
-                    var num = Socket.Receive(receiveBuffer, receiveBuffer.Length, SocketFlags.None);
+                    var num = socket.Receive(receiveBuffer, receiveBuffer.Length, SocketFlags.None);
                     if (num > 0)
                     {
                         var receivedData = new byte[num];
@@ -127,7 +130,7 @@ namespace Mtf.Network
                         }
                         else
                         {
-                            OnDataArrived(Socket, receivedData);
+                            OnDataArrived(socket, receivedData);
                         }
                     }
                     else
@@ -137,9 +140,13 @@ namespace Mtf.Network
                         break;
                     }
                 }
-                catch (SocketException ex)
+                catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException)
                 {
-                    OnErrorOccurred(ex);
+                    // Dispose() closes the socket to unblock Receive(); that is not an error.
+                    if (!cancellationToken.IsCancellationRequested)
+                    {
+                        OnErrorOccurred(ex);
+                    }
                     break;
                 }
             }

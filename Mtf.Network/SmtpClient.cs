@@ -87,6 +87,7 @@ namespace Mtf.Network
         protected override void DisposeManagedResources()
         {
             Quit();
+            base.DisposeManagedResources();
         }
     }
 }

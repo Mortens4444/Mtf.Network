@@ -1,5 +1,8 @@
 using Mtf.Network.UnitTest.TestHelpers;
 using NUnit.Framework;
+using NUnit.Framework.Constraints;
+using System;
+using System.Diagnostics;
 using System.Reflection;
 using System.Threading.Tasks;
 
@@ -25,6 +28,40 @@ namespace Mtf.Network.UnitTest
                 server.Dispose();
 
                 Assert.That(GetReceiverTask(client).Wait(5000), Is.True);
+            }
+        }
+
+        [Test]
+        public void Dispose_ConnectedClient_DoesNotWaitForDisposeTimeout()
+        {
+            using (var server = new FakeTcpServer())
+            {
+                var client = new Client("127.0.0.1", server.Port);
+                client.Connect();
+                server.AcceptOne();
+
+                var stopwatch = Stopwatch.StartNew();
+                client.Dispose();
+
+                Assert.That(stopwatch.ElapsedMilliseconds, Is.LessThan(Constants.DisposeTimeout));
+                Assert.That(GetReceiverTask(client).IsCompleted, Is.True);
+            }
+        }
+
+        [Test]
+        public void Dispose_AfterDisconnect_ClosesSocket()
+        {
+            using (var server = new FakeTcpServer())
+            {
+                var client = new Client("127.0.0.1", server.Port);
+                client.Connect();
+                server.AcceptOne();
+                var socket = client.Socket;
+
+                client.Disconnect();
+                client.Dispose();
+
+                Assert.That(new ActualValueDelegate<int>(() => socket.Available), Throws.TypeOf<ObjectDisposedException>());
             }
         }
     }
