@@ -61,14 +61,20 @@ namespace Mtf.Network
 
         public override void SendAsymmetricCiphersPublicKeys()
         {
-            foreach (var cipher in MultiCipherEncryptionHandler.Ciphers)
+            foreach (var clientSocket in ConnectedClients.Keys.ToList())
             {
-                if (cipher is IAsymmetricCipher asymmetricCipher)
+                try
                 {
-                    foreach (var clientSocket in ConnectedClients.Keys.ToList())
+                    SendAsymmetricCiphersPublicKeys(clientSocket);
+                }
+                catch (Exception ex)
+                {
+                    var value = RemoveClient(clientSocket);
+                    if (Logger != null)
                     {
-                        SendPublicKey(clientSocket, asymmetricCipher);
+                        LogErrorAction(Logger, this, $"Sending public key failed to {value}", ex);
                     }
+                    OnErrorOccurred(ex);
                 }
             }
         }

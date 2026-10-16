@@ -222,5 +222,29 @@ namespace Mtf.Network.UnitTest
                 server.Stop();
             }
         }
+
+        [Test]
+        public void ClientPublicKey_IsAnsweredOnlyToTheSendingClient()
+        {
+            var key = CreateKey();
+            using (var server = new Server(ipAddress: IPAddress.Loopback, ciphers: new ICipher[] { new RsaCipher(key) }))
+            {
+                server.Start();
+                using (var bystander = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+                {
+                    bystander.Connect(IPAddress.Loopback, server.ListenerPortOfServer);
+                    Assert.That(SpinWait.SpinUntil(() => server.ConnectedClients.Count == 1, 5000), Is.True);
+
+                    using (var client = new Client(server, ciphers: new ICipher[] { new RsaCipher(key) }))
+                    {
+                        client.Connect();
+                        Assert.That(SpinWait.SpinUntil(() => server.ClientPublicKeys.Count == 1, 5000), Is.True);
+
+                        Assert.That(bystander.Poll(500000, SelectMode.SelectRead), Is.False);
+                    }
+                }
+                server.Stop();
+            }
+        }
     }
 }

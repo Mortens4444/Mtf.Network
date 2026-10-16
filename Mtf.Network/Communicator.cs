@@ -136,11 +136,16 @@ namespace Mtf.Network
 
         public virtual void SendAsymmetricCiphersPublicKeys()
         {
+            SendAsymmetricCiphersPublicKeys(Socket);
+        }
+
+        public void SendAsymmetricCiphersPublicKeys(Socket targetSocket)
+        {
             foreach (var cipher in MultiCipherEncryptionHandler.Ciphers)
             {
                 if (cipher is IAsymmetricCipher asymmetricCipher)
                 {
-                    SendPublicKey(Socket, asymmetricCipher);
+                    SendPublicKey(targetSocket, asymmetricCipher);
                 }
             }
         }

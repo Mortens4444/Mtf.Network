@@ -19,9 +19,15 @@ namespace Mtf.Network.Commands
             if (server is Communicator communicator)
             {
                 communicator.MultiCipherEncryptionHandler.SetPeerEncryptionKey(RsaCipher.RsaKeyHeader, new RsaCipher(rsaParams, true));
-            }
 
-            server.SendAsymmetricCiphersPublicKeys();
+                // Answer only the client that sent its key. This runs on that client's read callback, so
+                // a slow or broken other client must not be able to stall or fail this handshake.
+                communicator.SendAsymmetricCiphersPublicKeys(client);
+            }
+            else
+            {
+                server.SendAsymmetricCiphersPublicKeys();
+            }
         }
 
         internal static RSAParameters ParsePublicKey(string message)
