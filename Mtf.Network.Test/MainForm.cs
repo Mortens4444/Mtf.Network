@@ -431,7 +431,8 @@ namespace Mtf.Network.Test
                         smtpClient.SamlFrom(rtbSmtpParams.Text);
                         break;
                     case "SIZE":
-                        smtpClient.CheckMessageSize(Convert.ToUInt64(rtbSmtpParams.Text));
+                        var mailFromAndSize = rtbSmtpParams.Text.Split(';');
+                        smtpClient.MailFrom(mailFromAndSize[0], Convert.ToUInt64(mailFromAndSize[1]));
                         break;
                     case "VRFY":
                         smtpClient.Verify(rtbSmtpParams.Text);

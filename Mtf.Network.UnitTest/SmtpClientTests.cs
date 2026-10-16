@@ -100,10 +100,10 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
-        public void CheckMessageSize_SendsSizeCommand()
+        public void MailFrom_WithMessageSize_SendsSizeParameter()
         {
-            client.CheckMessageSize(1024);
-            Assert.That(server.ReceiveText(), Is.EqualTo("SIZE=1024\r\n"));
+            client.MailFrom("a@b.com", 1024);
+            Assert.That(server.ReceiveText(), Is.EqualTo("MAIL FROM: <a@b.com> SIZE=1024\r\n"));
         }
 
         [Test]

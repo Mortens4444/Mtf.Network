@@ -37,6 +37,12 @@ namespace Mtf.Network
 
         public void MailFrom(string senderEmailAddress) => Send($"MAIL FROM: <{senderEmailAddress}>\r\n");
 
+        /// <summary>
+        /// Starts a mail transaction and declares the message size (RFC 1870 SIZE parameter).
+        /// </summary>
+        public void MailFrom(string senderEmailAddress, ulong messageSize) => Send($"MAIL FROM: <{senderEmailAddress}> SIZE={messageSize}\r\n");
+
+        [Obsolete("SIZE is not an SMTP command but a MAIL FROM parameter (RFC 1870); use MailFrom(senderEmailAddress, messageSize).")]
         public void CheckMessageSize(ulong messageSize) => Send($"SIZE={messageSize}\r\n");
 
         public void Verify(string emailAddress) => Send($"VRFY {emailAddress}\r\n");
