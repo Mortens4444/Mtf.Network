@@ -20,6 +20,7 @@ namespace Mtf.Network
         private const int MaxPeerKeyFrameLength = 64 * 1024;
 
         private volatile bool awaitingPeerKey;
+        private volatile bool peerKeyReceived;
         private byte[] pendingPeerKeyFrame;
 
         public Client(Server server, AddressFamily addressFamily = AddressFamily.InterNetwork,
@@ -51,10 +52,14 @@ namespace Mtf.Network
         {
             if (!Socket.Connected)
             {
+                // A key received on a previous connection (possibly to another server) must not be reused.
+                MultiCipherEncryptionHandler.ResetPeerEncryptionKeys();
+
                 var hasAsymmetricCipher = MultiCipherEncryptionHandler.Ciphers.Any(c => c is IAsymmetricCipher);
                 if (hasAsymmetricCipher)
                 {
                     pendingPeerKeyFrame = null;
+                    peerKeyReceived = false;
                     awaitingPeerKey = true;
                     peerKeyExchangeCompleted.Reset();
                 }
@@ -69,12 +74,26 @@ namespace Mtf.Network
                 SendAsymmetricCiphersPublicKeys();
 
                 // Don't let the caller send data until the server's public key has been received;
-                // otherwise the very first message could still be encrypted with our own key.
+                // otherwise every message would be encrypted with our own key, which the server cannot decrypt.
                 if (hasAsymmetricCipher)
                 {
-                    peerKeyExchangeCompleted.Wait(Timeout);
+                    var signaled = peerKeyExchangeCompleted.Wait(Timeout);
+                    if (!peerKeyReceived)
+                    {
+                        AbortConnection();
+                        throw signaled
+                            ? new IOException("Key exchange failed: the server closed the connection or sent an invalid public key.")
+                            : (Exception)new TimeoutException($"The server did not send its public key within {Timeout} ms.");
+                    }
                 }
             }
+        }
+
+        private void AbortConnection()
+        {
+            CancellationTokenSource.Cancel();
+            Socket.CloseSocket();
+            CreateSocket();
         }
 
         public void Disconnect()
@@ -158,6 +177,26 @@ namespace Mtf.Network
                     break;
                 }
             }
+
+            // Wake a Connect() that is still waiting for the server's key.
+            if (awaitingPeerKey)
+            {
+                EndPeerKeyExchange(false);
+            }
+        }
+
+        private void EndPeerKeyExchange(bool keyReceived)
+        {
+            peerKeyReceived = keyReceived;
+            awaitingPeerKey = false;
+            try
+            {
+                peerKeyExchangeCompleted.Set();
+            }
+            catch (ObjectDisposedException)
+            {
+                // The client was disposed meanwhile; nobody is waiting any more.
+            }
         }
 
         /// <summary>
@@ -185,8 +224,8 @@ namespace Mtf.Network
                     return Array.Empty<byte>();
                 }
 
-                awaitingPeerKey = false;
                 OnErrorOccurred(new InvalidDataException($"The server's public key frame is longer than {MaxPeerKeyFrameLength} bytes."));
+                EndPeerKeyExchange(false);
                 return Array.Empty<byte>();
             }
 
@@ -194,13 +233,13 @@ namespace Mtf.Network
             {
                 var rsaParams = RsaKeyCommand.ParsePublicKey(Encoding.GetString(buffer, 0, end));
                 MultiCipherEncryptionHandler.SetPeerPublicKey(RsaCipher.RsaKeyHeader, rsaParams);
-                peerKeyExchangeCompleted.Set();
+                EndPeerKeyExchange(true);
             }
             catch (Exception ex) when (ex is FormatException || ex is ArgumentException || ex is IOException)
             {
                 OnErrorOccurred(ex);
+                EndPeerKeyExchange(false);
             }
-            awaitingPeerKey = false;
 
             var restStart = end + terminator.Length;
             var rest = new byte[buffer.Length - restStart];

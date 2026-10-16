@@ -5,6 +5,7 @@ using NUnit.Framework;
 using NUnit.Framework.Constraints;
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -86,6 +87,37 @@ namespace Mtf.Network.UnitTest
                 Assert.That(connectTask.Wait(5000), Is.True);
                 Assert.That(client.Send("x"), Is.True);
                 Assert.That(Encoding.UTF8.GetString(serverCipher.Decrypt(server.ReceiveBytes())), Is.EqualTo("x"));
+            }
+        }
+
+        [Test]
+        public void Connect_ThrowsTimeoutException_WhenServerSendsNoKey()
+        {
+            using (var server = new Server(ipAddress: System.Net.IPAddress.Loopback))
+            {
+                server.Start();
+                using (var client = new Client(server, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }))
+                {
+                    Assert.That(new TestDelegate(client.Connect), Throws.TypeOf<TimeoutException>());
+                }
+                server.Stop();
+            }
+        }
+
+        [Test]
+        public void Connect_ThrowsIOException_WhenServerClosesDuringKeyExchange()
+        {
+            using (var server = new FakeTcpServer())
+            using (var client = new Client("127.0.0.1", server.Port, ciphers: new ICipher[] { new RsaCipher(CreateKey()) }) { Timeout = 10000 })
+            {
+                var connectTask = Task.Run(() => client.Connect());
+                server.AcceptOne();
+                server.ReceiveText();
+
+                server.Dispose();
+
+                Assert.That(SpinWait.SpinUntil(() => connectTask.IsCompleted, 5000), Is.True);
+                Assert.That(connectTask.Exception?.InnerException, Is.TypeOf<IOException>());
             }
         }
 
