@@ -131,6 +131,66 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
+        public void KeyFrame_AfterTheKeyExchange_UpdatesThePeerKey()
+        {
+            var clientKey = CreateKey();
+            var newServerKey = CreateKey();
+            using (var server = new FakeTcpServer())
+            using (var client = new Client("127.0.0.1", server.Port, ciphers: new ICipher[] { new RsaCipher(clientKey) }))
+            using (var toClient = new RsaCipher(clientKey))
+            using (var serverCipher = new RsaCipher(newServerKey))
+            using (var received = new ManualResetEventSlim(false))
+            {
+                var errorRaised = false;
+                client.ErrorOccurred += (s, e) => errorRaised = true;
+                client.DataArrived += (s, e) => received.Set();
+
+                var connectTask = Task.Run(() => client.Connect());
+                server.AcceptOne();
+                server.ReceiveText();
+                server.Send(CreateKeyFrame(CreateKey()));
+                Assert.That(connectTask.Wait(5000), Is.True);
+
+                server.Send(CreateKeyFrame(newServerKey));
+                server.Send(toClient.Encrypt(Encoding.UTF8.GetBytes("after")));
+                Assert.That(received.Wait(5000), Is.True);
+
+                Assert.That(client.Send("x"), Is.True);
+                Assert.That(Encoding.UTF8.GetString(serverCipher.Decrypt(server.ReceiveBytes())), Is.EqualTo("x"));
+                Assert.That(errorRaised, Is.False);
+            }
+        }
+
+        [Test]
+        public void UndecryptableData_RaisesErrorOccurred_AndReceivingContinues()
+        {
+            var sharedKey = CreateKey();
+            using (var server = new FakeTcpServer())
+            using (var client = new Client("127.0.0.1", server.Port, ciphers: new ICipher[] { new RsaCipher(sharedKey) }) { ExchangeAsymmetricKeys = false })
+            using (var toClient = new RsaCipher(sharedKey))
+            using (var errorRaised = new ManualResetEventSlim(false))
+            using (var received = new ManualResetEventSlim(false))
+            {
+                string text = null;
+                client.ErrorOccurred += (s, e) => errorRaised.Set();
+                client.DataArrived += (s, e) =>
+                {
+                    text = Encoding.UTF8.GetString(e.Data);
+                    received.Set();
+                };
+                client.Connect();
+                server.AcceptOne();
+
+                server.Send("not encrypted");
+                Assert.That(errorRaised.Wait(5000), Is.True);
+
+                server.Send(toClient.Encrypt(Encoding.UTF8.GetBytes("still here")));
+                Assert.That(received.Wait(5000), Is.True);
+                Assert.That(text, Is.EqualTo("still here"));
+            }
+        }
+
+        [Test]
         public void KeyFrame_SplitAcrossReads_IsReassembled()
         {
             var serverKey = CreateKey();

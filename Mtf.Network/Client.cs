@@ -172,7 +172,7 @@ namespace Mtf.Network
                         {
                             ReadPeerKeyFrame(socket, keyExchange, receivedData);
                         }
-                        else
+                        else if (keyExchange == null || !TryReadRepeatedPeerKey(socket, receivedData))
                         {
                             OnDataArrived(socket, receivedData);
                         }
@@ -192,6 +192,12 @@ namespace Mtf.Network
                         OnErrorOccurred(ex);
                     }
                     break;
+                }
+                catch (Exception ex)
+                {
+                    // E.g. data that cannot be decrypted, or an exception thrown by a DataArrived handler: report it
+                    // and keep receiving instead of letting the receiver die unnoticed.
+                    OnErrorOccurred(ex);
                 }
             }
 
@@ -271,6 +277,41 @@ namespace Mtf.Network
 
             var restStart = end + terminator.Length;
             DeliverData(socket, buffer, restStart, buffer.Length - restStart);
+        }
+
+        /// <summary>
+        /// After the key exchange the server may send its key again: a broadcast to all clients, or the answer to a
+        /// key this client sent again. Only a whole frame at the start of a read is taken as one, so ordinary
+        /// data is never held back or split.
+        /// </summary>
+        private bool TryReadRepeatedPeerKey(Socket socket, byte[] data)
+        {
+            var header = Encoding.GetBytes(RsaCipher.RsaKeyHeader);
+            if (data.Length < header.Length || !Matches(data, 0, header, header.Length))
+            {
+                return false;
+            }
+
+            var terminator = Encoding.GetBytes(RsaKeyCommand.KeyTerminator);
+            var end = IndexOf(data, terminator, header.Length);
+            if (end < 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                var rsaParams = RsaKeyCommand.ParsePublicKey(Encoding.GetString(data, 0, end));
+                MultiCipherEncryptionHandler.SetPeerPublicKey(RsaCipher.RsaKeyHeader, rsaParams);
+            }
+            catch (Exception ex) when (ex is FormatException || ex is ArgumentException || ex is IOException)
+            {
+                return false;
+            }
+
+            var restStart = end + terminator.Length;
+            DeliverData(socket, data, restStart, data.Length - restStart);
+            return true;
         }
 
         private void DeliverData(Socket socket, byte[] buffer, int offset, int count)
