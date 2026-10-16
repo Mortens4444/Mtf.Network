@@ -46,7 +46,7 @@ namespace Mtf.Network.UnitTest
 
                 var received = server.ReceiveText();
                 Assert.That(received, Does.StartWith("GET /path HTTP/1.1\r\n"));
-                Assert.That(received, Does.Contain("Host: 127.0.0.1\r\n"));
+                Assert.That(received, Does.Contain($"Host: 127.0.0.1:{server.Port}\r\n"));
             }
         }
     }

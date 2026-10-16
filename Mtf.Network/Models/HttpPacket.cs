@@ -18,7 +18,8 @@ namespace Mtf.Network.Models
         public override string ToString()
         {
             var sb = new StringBuilder();
-            _ = sb.AppendLine($"{HttpMethod} {Uri.PathAndQuery} {HttpProtocol}/{(int)HttpProtocolVersion / 10}.{(int)HttpProtocolVersion % 10}");
+            // The request line names the HTTP version even over TLS; there is no "HTTPS/1.1".
+            _ = sb.AppendLine($"{HttpMethod} {Uri.PathAndQuery} HTTP/{(int)HttpProtocolVersion / 10}.{(int)HttpProtocolVersion % 10}");
 
 #if NET452 || NET462
             foreach (var tuple in GetPropertiesWithDescriptions())
@@ -121,7 +122,7 @@ namespace Mtf.Network.Models
         public string From { get; set; } = String.Empty;
 
         [Description("Host")]
-        public string Host => Uri.Host;
+        public string Host => Uri.Authority;
 
         [Description("If-Match")]
         public string IfMatch { get; set; } = String.Empty;

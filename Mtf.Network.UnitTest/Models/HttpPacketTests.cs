@@ -32,13 +32,22 @@ namespace Mtf.Network.UnitTest.Models
             var packet = new HttpPacket(new Uri("https://example.com/"));
 
             Assert.That(packet.HttpProtocol, Is.EqualTo(HttpProtocol.HTTPS));
-            Assert.That(packet.ToString(), Does.StartWith("GET / HTTPS/1.1\r\n"));
+            Assert.That(packet.ToString(), Does.StartWith("GET / HTTP/1.1\r\n"));
         }
 
         [Test]
-        public void ToString_IncludesHostHeaderFromUri()
+        public void ToString_IncludesHostHeaderWithNonDefaultPort()
         {
             var packet = new HttpPacket(new Uri("http://example.com:8080/"));
+
+            Assert.That(packet.Host, Is.EqualTo("example.com:8080"));
+            Assert.That(packet.ToString(), Does.Contain("Host: example.com:8080\r\n"));
+        }
+
+        [Test]
+        public void ToString_IncludesHostHeaderWithoutDefaultPort()
+        {
+            var packet = new HttpPacket(new Uri("http://example.com/"));
 
             Assert.That(packet.Host, Is.EqualTo("example.com"));
             Assert.That(packet.ToString(), Does.Contain("Host: example.com\r\n"));
