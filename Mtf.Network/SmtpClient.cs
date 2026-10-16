@@ -16,6 +16,7 @@ namespace Mtf.Network
 
         private readonly object authLoginLock = new object();
         private Queue<string> pendingAuthLoginResponses;
+        private readonly StringBuilder authLoginReplies = new StringBuilder();
 
         public SmtpClient(string serverHost, ushort listenerPort = 25)
             : base(serverHost, listenerPort, AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
@@ -73,6 +74,7 @@ namespace Mtf.Network
                     // The credentials may only be sent as answers to the server's 334 challenges (RFC 4954).
                     lock (authLoginLock)
                     {
+                        authLoginReplies.Clear();
                         pendingAuthLoginResponses = new Queue<string>(new[]
                         {
                             Convert.ToBase64String(Encoding.ASCII.GetBytes(user)),
@@ -103,7 +105,7 @@ namespace Mtf.Network
 
         private void SmtpClient_DataArrived(object sender, DataArrivedEventArgs e)
         {
-            string response;
+            string response = null;
             lock (authLoginLock)
             {
                 if (pendingAuthLoginResponses == null)
@@ -111,20 +113,46 @@ namespace Mtf.Network
                     return;
                 }
 
-                // Any reply other than a 334 challenge (success, failure, unsupported) ends the exchange.
-                if (!Encoding.GetString(e.Data).StartsWith("334", StringComparison.Ordinal))
+                // Replies may be split across reads or arrive together, and replies to commands sent before
+                // AUTH LOGIN (e.g. a multi-line EHLO 250) may still be on their way, so look at complete lines.
+                authLoginReplies.Append(Encoding.GetString(e.Data));
+                var replies = authLoginReplies.ToString();
+                var lineStart = 0;
+                int lineEnd;
+                while (pendingAuthLoginResponses != null && (lineEnd = replies.IndexOf("\r\n", lineStart, StringComparison.Ordinal)) >= 0)
                 {
-                    pendingAuthLoginResponses = null;
-                    return;
+                    var line = replies.Substring(lineStart, lineEnd - lineStart);
+                    lineStart = lineEnd + 2;
+
+                    // Only the last line of a reply ("250 ...", not "250-...") counts.
+                    if (line.Length < 4 || line[3] == '-')
+                    {
+                        continue;
+                    }
+
+                    if (line.StartsWith("334", StringComparison.Ordinal))
+                    {
+                        response = pendingAuthLoginResponses.Dequeue();
+                        if (pendingAuthLoginResponses.Count == 0)
+                        {
+                            pendingAuthLoginResponses = null;
+                        }
+                    }
+                    else if (line[0] == '4' || line[0] == '5' || line.StartsWith("235", StringComparison.Ordinal))
+                    {
+                        // Failure, unsupported mechanism or (unexpectedly) success: the exchange is over.
+                        pendingAuthLoginResponses = null;
+                    }
+                    // Any other 2xx/3xx reply answers an earlier command.
                 }
 
-                response = pendingAuthLoginResponses.Dequeue();
-                if (pendingAuthLoginResponses.Count == 0)
-                {
-                    pendingAuthLoginResponses = null;
-                }
+                authLoginReplies.Remove(0, lineStart);
             }
-            Send($"{response}\r\n");
+
+            if (response != null)
+            {
+                Send($"{response}\r\n");
+            }
         }
 
         protected override void DisposeManagedResources()

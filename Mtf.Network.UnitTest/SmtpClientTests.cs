@@ -163,6 +163,39 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
+        public void Authenticate_Login_IgnoresTheReplyToAnEarlierCommand()
+        {
+            client.Ehlo("client.example.com");
+            client.Authenticate(SmtpAuthenticationMechanism.Login, "alice", "secret");
+            var sent = server.ReceiveText();
+            while (!sent.EndsWith("AUTH LOGIN\r\n", StringComparison.Ordinal))
+            {
+                sent += server.ReceiveText();
+            }
+            Assert.That(sent, Is.EqualTo("EHLO client.example.com\r\nAUTH LOGIN\r\n"));
+
+            // The multi-line EHLO reply arrives together with the AUTH LOGIN challenge.
+            server.Send("250-mail.example.com\r\n250 AUTH LOGIN PLAIN\r\n334 VXNlcm5hbWU6\r\n");
+            Assert.That(server.ReceiveText(), Is.EqualTo("YWxpY2U=\r\n"));
+
+            server.Send("334 UGFzc3dvcmQ6\r\n");
+            Assert.That(server.ReceiveText(), Is.EqualTo("c2VjcmV0\r\n"));
+        }
+
+        [Test]
+        public void Authenticate_Login_HandlesAChallengeSplitAcrossReads()
+        {
+            client.Authenticate(SmtpAuthenticationMechanism.Login, "alice", "secret");
+            Assert.That(server.ReceiveText(), Is.EqualTo("AUTH LOGIN\r\n"));
+
+            server.Send("334 VXNl");
+            Thread.Sleep(100);
+            server.Send("cm5hbWU6\r\n");
+
+            Assert.That(server.ReceiveText(), Is.EqualTo("YWxpY2U=\r\n"));
+        }
+
+        [Test]
         public void Authenticate_Login_SendsNoCredentials_WhenServerRejectsAuthLogin()
         {
             using (var replyProcessed = new ManualResetEventSlim(false))
