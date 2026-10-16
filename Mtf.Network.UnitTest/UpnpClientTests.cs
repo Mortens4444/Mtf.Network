@@ -87,11 +87,10 @@ namespace Mtf.Network.UnitTest
                     _ = udpServer.Client.SendTo(response, new IPEndPoint(IPAddress.Loopback, client.ListenerPortOfClient));
 
                     Assert.That(discovered.Wait(5000), Is.True);
-                    // ExtractBetween is not trimming whitespace, so the leading space after ":" survives.
-                    Assert.That(device.CacheContol, Is.EqualTo(" max-age=1800"));
-                    Assert.That(device.ST, Is.EqualTo(" upnp:rootdevice"));
-                    Assert.That(device.Server, Is.EqualTo(" test-server"));
-                    Assert.That(device.USN, Is.EqualTo(" uuid:test::upnp:rootdevice"));
+                    Assert.That(device.CacheContol, Is.EqualTo("max-age=1800"));
+                    Assert.That(device.ST, Is.EqualTo("upnp:rootdevice"));
+                    Assert.That(device.Server, Is.EqualTo("test-server"));
+                    Assert.That(device.USN, Is.EqualTo("uuid:test::upnp:rootdevice"));
                     Assert.That(device.Location, Is.Null.Or.Empty);
                 }
             }

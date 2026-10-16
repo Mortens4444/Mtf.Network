@@ -30,14 +30,16 @@ namespace Mtf.Network
         private async void UpnpClient_DataArrived(object sender, DataArrivedEventArgs e)
         {
             var responseMessage = e.Data.ToZeroByteTerminatedString(Encoding);
+            // Header values may be preceded by whitespace after the colon (RFC 7230 OWS), which is not part of the value.
+            string GetHeader(string name) => responseMessage.ExtractBetween(name, "\r\n", StringComparison.OrdinalIgnoreCase)?.Trim();
             var device = new Device
             {
-                CacheContol = responseMessage.ExtractBetween("Cache-Control:", "\r\n", StringComparison.OrdinalIgnoreCase),
-                ST = responseMessage.ExtractBetween("ST:", "\r\n", StringComparison.OrdinalIgnoreCase),
-                EXT = responseMessage.ExtractBetween("EXT:", "\r\n", StringComparison.OrdinalIgnoreCase),
-                Server = responseMessage.ExtractBetween("SERVER:", "\r\n", StringComparison.OrdinalIgnoreCase),
-                USN = responseMessage.ExtractBetween("USN:", "\r\n", StringComparison.OrdinalIgnoreCase),
-                Location = responseMessage.ExtractBetween("LOCATION:", "\r\n", StringComparison.OrdinalIgnoreCase)
+                CacheContol = GetHeader("Cache-Control:"),
+                ST = GetHeader("ST:"),
+                EXT = GetHeader("EXT:"),
+                Server = GetHeader("SERVER:"),
+                USN = GetHeader("USN:"),
+                Location = GetHeader("LOCATION:")
             };
             if (!String.IsNullOrEmpty(device.Location))
             {
