@@ -51,18 +51,19 @@ namespace Mtf.Network.UnitTest
         [Test]
         public void Dispose_AfterDisconnect_ClosesSocket()
         {
-            using (var server = new FakeTcpServer())
-            {
-                var client = new Client("127.0.0.1", server.Port);
-                client.Connect();
-                server.AcceptOne();
-                var socket = client.Socket;
+            var server = new FakeTcpServer();
+            var client = new Client("127.0.0.1", server.Port);
+            client.Connect();
+            server.AcceptOne();
+            var socket = client.Socket;
 
-                client.Disconnect();
-                client.Dispose();
+            // Socket.Disconnect(true) blocks while a Receive() is pending on a connection the peer keeps
+            // open, so let the peer close first.
+            server.Dispose();
+            client.Disconnect();
+            client.Dispose();
 
-                Assert.That(new ActualValueDelegate<int>(() => socket.Available), Throws.TypeOf<ObjectDisposedException>());
-            }
+            Assert.That(new ActualValueDelegate<int>(() => socket.Available), Throws.TypeOf<ObjectDisposedException>());
         }
     }
 }
