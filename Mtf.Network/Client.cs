@@ -130,6 +130,12 @@ namespace Mtf.Network
                             OnDataArrived(Socket, receivedData);
                         }
                     }
+                    else
+                    {
+                        // The peer closed the connection gracefully. Socket.Connected stays true, so
+                        // without this the loop would spin on zero-byte reads forever.
+                        break;
+                    }
                 }
                 catch (SocketException ex)
                 {
