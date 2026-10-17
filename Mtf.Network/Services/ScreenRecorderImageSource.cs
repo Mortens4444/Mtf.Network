@@ -5,18 +5,30 @@ using System.Threading.Tasks;
 
 namespace Mtf.Network.Services
 {
-    public class ScreenRecorderImageSource : IImageSource
+    public class ScreenRecorderImageSource : ICompressibleImageSource
     {
         private readonly Rectangle rectangle;
 
         public ScreenRecorderImageSource(Rectangle rectangle)
+            : this(rectangle, true)
+        {
+        }
+
+        public ScreenRecorderImageSource(Rectangle rectangle, bool compress)
         {
             this.rectangle = rectangle;
+            Compress = compress;
         }
+
+        /// <summary>
+        /// When true (default) the captured screen area is encoded as WebP directly, skipping the PNG round trip.
+        /// </summary>
+        public bool Compress { get; set; }
 
         public Task<byte[]> CaptureAsync(CancellationToken token)
         {
-            return Task.Run(() => ImageUtils.GetScreenAreaInByteArray(rectangle), token);
+            var compress = Compress;
+            return Task.Run(() => ImageUtils.GetScreenAreaInByteArray(rectangle, compress), token);
         }
     }
 }

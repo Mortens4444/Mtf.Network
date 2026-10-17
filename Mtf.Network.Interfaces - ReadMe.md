@@ -60,6 +60,32 @@ public class DummyCamera : IImageSource
 
 ---
 
+## Interface: `ICompressibleImageSource`
+
+The `ICompressibleImageSource` interface extends `IImageSource` for sources that can encode their frames as WebP themselves. `ImageCaptureServer` propagates its `Compress` flag to such sources, so the frames are produced in the final encoding and no PNG-to-WebP re-encoding is needed on the server.
+
+### Properties
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `Compress` | `bool` | When `true` the source emits WebP frames; otherwise PNG. |
+
+### Example Usage
+
+```csharp
+public class ScreenSource : ICompressibleImageSource
+{
+    public bool Compress { get; set; } = true;
+
+    public Task<byte[]> CaptureAsync(CancellationToken token)
+    {
+        return Task.Run(() => Compress ? CaptureAsWebP() : CaptureAsPng(), token);
+    }
+}
+```
+
+---
+
 ## Interface: `IProcessResultParser`
 
 The `IProcessResultParser` interface provides hooks for reading and processing output and error streams from external processes, commonly used with `Process.Start`.

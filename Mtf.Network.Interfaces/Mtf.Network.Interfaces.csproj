@@ -22,7 +22,7 @@
   </PropertyGroup>
   
   <PropertyGroup>
-    <Version>2.0.20</Version>
+    <Version>2.0.21</Version>
     <AssemblyVersion>$(Version)</AssemblyVersion>
     <FileVersion>$(Version)</FileVersion>
     <InformationalVersion>$(Version)</InformationalVersion>
@@ -37,7 +37,7 @@
     <PackageLicenseFile>.\LICENSE.txt</PackageLicenseFile>
     <RepositoryUrl>https://github.com/Mortens4444/Mtf.Network.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageTags>ICipher IImageSource IProcessResultParser IScreenInfoProvider Mortens</PackageTags>
+    <PackageTags>ICipher IImageSource ICompressibleImageSource IProcessResultParser IScreenInfoProvider Mortens</PackageTags>
   </PropertyGroup>
   <ItemGroup>
     <None Include="..\ReadMe.md" Pack="true" PackagePath="" />

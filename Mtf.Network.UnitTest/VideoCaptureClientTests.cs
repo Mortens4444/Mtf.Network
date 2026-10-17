@@ -1,0 +1,192 @@
+using Mtf.Network.UnitTest.TestHelpers;
+using NUnit.Framework;
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Linq;
+using System.Text;
+using System.Threading;
+
+namespace Mtf.Network.UnitTest
+{
+    [TestFixture]
+    public class VideoCaptureClientTests
+    {
+        private sealed class Harness : IDisposable
+        {
+            public FakeTcpServer Server { get; } = new FakeTcpServer();
+            public VideoCaptureClient Client { get; }
+            public List<Size> Frames { get; } = new List<Size>();
+            public List<Exception> Errors { get; } = new List<Exception>();
+            private readonly SemaphoreSlim frameArrived = new SemaphoreSlim(0);
+            private readonly SemaphoreSlim errorArrived = new SemaphoreSlim(0);
+
+            public Harness()
+            {
+                Client = new VideoCaptureClient("127.0.0.1", Server.Port);
+                Client.FrameArrived += (s, e) =>
+                {
+                    lock (Frames)
+                    {
+                        Frames.Add(e.Frame.Size);
+                    }
+                    e.Frame.Dispose();
+                    frameArrived.Release();
+                };
+                Client.ErrorOccurred += (s, e) =>
+                {
+                    lock (Errors)
+                    {
+                        Errors.Add(e.Exception);
+                    }
+                    errorArrived.Release();
+                };
+                Client.Start(5000);
+                Server.AcceptOne();
+            }
+
+            public void Send(params byte[][] parts)
+            {
+                foreach (var part in parts)
+                {
+                    Server.Send(part);
+                    Thread.Sleep(50);
+                }
+            }
+
+            public bool WaitForFrames(int count, int timeoutMs = 5000)
+            {
+                for (var i = 0; i < count; i++)
+                {
+                    if (!frameArrived.Wait(timeoutMs))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            public bool WaitForError(int timeoutMs = 5000)
+            {
+                return errorArrived.Wait(timeoutMs);
+            }
+
+            public void Dispose()
+            {
+                Client.Dispose();
+                Server.Dispose();
+                frameArrived.Dispose();
+                errorArrived.Dispose();
+            }
+        }
+
+        private static byte[] Slice(byte[] source, int offset, int count)
+        {
+            var result = new byte[count];
+            Buffer.BlockCopy(source, offset, result, 0, count);
+            return result;
+        }
+
+        [Test]
+        public void WebPFrame_SentWhole_IsDecoded()
+        {
+            using (var harness = new Harness())
+            {
+                harness.Send(TestImages.WebP(40, 30));
+
+                Assert.That(harness.WaitForFrames(1), Is.True);
+                Assert.That(harness.Frames, Is.EqualTo(new[] { new Size(40, 30) }));
+                Assert.That(harness.Errors, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void WebPFrame_SplitInsideHeaderAndPayload_IsDecodedOnce()
+        {
+            var webp = TestImages.WebP(40, 30);
+            using (var harness = new Harness())
+            {
+                harness.Send(Slice(webp, 0, 6), Slice(webp, 6, 10), Slice(webp, 16, webp.Length - 16));
+
+                Assert.That(harness.WaitForFrames(1), Is.True);
+                Assert.That(harness.Frames, Is.EqualTo(new[] { new Size(40, 30) }));
+                Assert.That(harness.Errors, Is.Empty);
+            }
+        }
+
+        [Test]
+        public void TwoWebPFrames_InOneChunk_AreBothDecoded()
+        {
+            var first = TestImages.WebP(40, 30);
+            var second = TestImages.WebP(20, 10, seed: 1);
+            using (var harness = new Harness())
+            {
+                harness.Send(first.Concat(second).ToArray());
+
+                Assert.That(harness.WaitForFrames(2), Is.True);
+                Assert.That(harness.Frames, Is.EqualTo(new[] { new Size(40, 30), new Size(20, 10) }));
+            }
+        }
+
+        [Test]
+        public void PngFrame_IsStillDecoded()
+        {
+            var png = TestImages.Png(24, 16);
+            using (var harness = new Harness())
+            {
+                harness.Send(Slice(png, 0, png.Length / 2), Slice(png, png.Length / 2, png.Length - png.Length / 2));
+
+                Assert.That(harness.WaitForFrames(1), Is.True);
+                Assert.That(harness.Frames, Is.EqualTo(new[] { new Size(24, 16) }));
+            }
+        }
+
+        [Test]
+        public void MixedStream_TextPngAndWebP_DecodesEveryImage()
+        {
+            var png = TestImages.Png(24, 16);
+            var webp = TestImages.WebP(40, 30);
+            var webp2 = TestImages.WebP(8, 8, seed: 2);
+            using (var harness = new Harness())
+            {
+                harness.Send(Encoding.ASCII.GetBytes("ImageSourceFailure|screen"), webp, png, webp2);
+
+                Assert.That(harness.WaitForFrames(3), Is.True);
+                Assert.That(harness.Frames, Is.EqualTo(new[] { new Size(40, 30), new Size(24, 16), new Size(8, 8) }));
+            }
+        }
+
+        [Test]
+        public void RiffHeaderWithImpossibleLength_IsReportedAndSkipped()
+        {
+            var bogus = Encoding.ASCII.GetBytes("RIFF????WEBP");
+            bogus[4] = 0xFF;
+            bogus[5] = 0xFF;
+            bogus[6] = 0xFF;
+            bogus[7] = 0x7F; // announces a 2 GB frame
+            var webp = TestImages.WebP(40, 30);
+            using (var harness = new Harness())
+            {
+                harness.Send(bogus.Concat(webp).ToArray());
+
+                Assert.That(harness.WaitForError(), Is.True);
+                Assert.That(harness.WaitForFrames(1), Is.True);
+                Assert.That(harness.Frames, Is.EqualTo(new[] { new Size(40, 30) }));
+            }
+        }
+
+        [Test]
+        public void Riff_ThatIsNotWebP_IsIgnored()
+        {
+            var webp = TestImages.WebP(40, 30);
+            using (var harness = new Harness())
+            {
+                harness.Send(Encoding.ASCII.GetBytes("RIFF\0\0\0\0WAVEfmt "), webp);
+
+                Assert.That(harness.WaitForFrames(1), Is.True);
+                Assert.That(harness.Frames, Is.EqualTo(new[] { new Size(40, 30) }));
+                Assert.That(harness.Errors, Is.Empty);
+            }
+        }
+    }
+}
