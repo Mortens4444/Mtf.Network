@@ -3,6 +3,7 @@ using Mtf.Network.EventArg;
 using Mtf.Network.Interfaces;
 using Mtf.Network.Services;
 using System;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -33,6 +34,11 @@ namespace Mtf.Network
 
         public int MaxRetryCount { get; set; } = 3;
 
+        /// <summary>
+        /// Frames sent per second. The time of capturing, encoding and sending a frame is part of the frame interval, so
+        /// a slow source still reaches this rate as long as one frame takes less than 1 / FPS seconds. Zero or less
+        /// sends frames as fast as the source produces them. Can be changed while the server runs.
+        /// </summary>
         public int FPS { get; set; } = 25;
 
         /// <summary>
@@ -76,6 +82,7 @@ namespace Mtf.Network
         public Server StartVideoCaptureServer(CancellationTokenSource cancellationTokenSource)
         {
             this.cancellationTokenSource = cancellationTokenSource ?? new CancellationTokenSource();
+            var token = this.cancellationTokenSource.Token;
             int retryCount = 0;
 
             Server = new Server(addressFamily, socketType, protocolType, ipAddress, listenerPort, ciphers);
@@ -84,12 +91,16 @@ namespace Mtf.Network
 
             _ = Task.Run(async () =>
             {
-                var waitTime = 1000 / FPS;
                 while (retryCount < MaxRetryCount)
                 {
                     try
                     {
-                        await CaptureAndSendLoop(waitTime, cancellationTokenSource.Token).ConfigureAwait(false);
+                        await CaptureAndSendLoop(token).ConfigureAwait(false);
+                        break;
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        // Stopped: not a failure of the image source.
                         break;
                     }
                     catch (Exception ex)
@@ -99,7 +110,14 @@ namespace Mtf.Network
 
                         if (retryCount < MaxRetryCount)
                         {
-                            await Task.Delay(2000, cancellationTokenSource.Token).ConfigureAwait(false);
+                            try
+                            {
+                                await Task.Delay(2000, token).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                break;
+                            }
                         }
                         else
                         {
@@ -107,7 +125,7 @@ namespace Mtf.Network
                         }
                     }
                 }
-            }, cancellationTokenSource.Token);
+            }, token);
 
             return Server;
         }
@@ -133,8 +151,12 @@ namespace Mtf.Network
             }
         }
 
-        private async Task CaptureAndSendLoop(int delay, CancellationToken token)
+        private async Task CaptureAndSendLoop(CancellationToken token)
         {
+            // Frames are due at fixed points of time. Waiting a whole interval after every frame would add the capture,
+            // encoding and sending time to each interval: with 25 FPS and 60 ms of work only 10 frames per second.
+            var clock = Stopwatch.StartNew();
+            var nextFrameAt = TimeSpan.Zero;
             while (!token.IsCancellationRequested)
             {
                 var imageBytes = await imageSource.CaptureAsync(token).ConfigureAwait(false);
@@ -147,7 +169,25 @@ namespace Mtf.Network
                     Server.SendMessageToAllClients($"ImageSourceFailure|{identifier}", true);
                 }
 
-                await Task.Delay(delay, token).ConfigureAwait(false);
+                var fps = FPS;
+                if (fps <= 0)
+                {
+                    nextFrameAt = clock.Elapsed;
+                    continue;
+                }
+
+                var interval = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / fps);
+                nextFrameAt += interval;
+                var wait = nextFrameAt - clock.Elapsed;
+                if (wait > TimeSpan.Zero)
+                {
+                    await Task.Delay(wait, token).ConfigureAwait(false);
+                }
+                else if (-wait > interval)
+                {
+                    // The source is slower than the frame rate: go on from now instead of sending a burst to catch up.
+                    nextFrameAt = clock.Elapsed;
+                }
             }
         }
 

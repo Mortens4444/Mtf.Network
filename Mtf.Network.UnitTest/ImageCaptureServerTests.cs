@@ -40,6 +40,50 @@ namespace Mtf.Network.UnitTest
             }
         }
 
+        private sealed class CountingImageSource : IImageSource
+        {
+            private readonly byte[] bytes = TestImages.WebP(16, 16);
+            private readonly int captureMs;
+            private int captures;
+
+            public CountingImageSource(int captureMs)
+            {
+                this.captureMs = captureMs;
+            }
+
+            public int Captures => Volatile.Read(ref captures);
+
+            public async Task<byte[]> CaptureAsync(CancellationToken token)
+            {
+                if (captureMs > 0)
+                {
+                    await Task.Delay(captureMs, token).ConfigureAwait(false);
+                }
+
+                _ = Interlocked.Increment(ref captures);
+                return bytes;
+            }
+        }
+
+        private static int CountCaptures(int captureMs, int fps, int durationMs)
+        {
+            var source = new CountingImageSource(captureMs);
+            using (var server = new ImageCaptureServer(source, "id") { FPS = fps })
+            using (var cts = new CancellationTokenSource())
+            {
+                _ = server.StartVideoCaptureServer(cts);
+                try
+                {
+                    Thread.Sleep(durationMs);
+                    return source.Captures;
+                }
+                finally
+                {
+                    server.Stop();
+                }
+            }
+        }
+
         private static byte[] ReceiveAtLeast(ushort port, int count, int timeoutMs = 5000)
         {
             using (var socket = new TcpClient())
@@ -227,6 +271,42 @@ namespace Mtf.Network.UnitTest
                 finally
                 {
                     client.Dispose();
+                    server.Stop();
+                }
+            }
+        }
+
+        [Test]
+        public void FPS_CaptureTimeIsPartOfTheFrameInterval()
+        {
+            // 20 FPS is 50 ms per frame and the capture takes 40 ms of it. Waiting a whole interval after every capture
+            // would give about 2000 / (40 + 50) = 22 frames.
+            var captures = CountCaptures(40, 20, 2000);
+
+            Assert.That(captures, Is.InRange(28, 42));
+        }
+
+        [Test]
+        public void FPS_LimitsAFastSource()
+        {
+            var captures = CountCaptures(0, 10, 1000);
+
+            Assert.That(captures, Is.InRange(8, 12));
+        }
+
+        [Test]
+        public void StartVideoCaptureServer_WithoutTokenSourceDoesNotThrow()
+        {
+            var source = new CountingImageSource(0);
+            using (var server = new ImageCaptureServer(source, "id"))
+            {
+                _ = server.StartVideoCaptureServer(null);
+                try
+                {
+                    Assert.That(SpinWait.SpinUntil(() => source.Captures > 0, 5000), Is.True);
+                }
+                finally
+                {
                     server.Stop();
                 }
             }
