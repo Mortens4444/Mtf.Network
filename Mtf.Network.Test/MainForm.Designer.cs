@@ -94,6 +94,7 @@ namespace Mtf.Network.Test
             panel1 = new Panel();
             chkUseEncrypt = new CheckBox();
             chkRequireSignedFiles = new CheckBox();
+            chkServerUseTls = new CheckBox();
             lblServer = new Label();
             btnSendToClient = new Button();
             btnSendFilesToClients = new Button();
@@ -111,6 +112,8 @@ namespace Mtf.Network.Test
             chkClientUseEnrypt = new CheckBox();
             chkClientSignFiles = new CheckBox();
             chkClientSignFiles2 = new CheckBox();
+            chkClientUseTls = new CheckBox();
+            chkClientUseTls2 = new CheckBox();
             btnSendToServer2 = new Button();
             btnSendFilesToServer2 = new Button();
             label24 = new Label();
@@ -278,6 +281,7 @@ namespace Mtf.Network.Test
             panel1.BackColor = Color.Gray;
             panel1.Controls.Add(chkUseEncrypt);
             panel1.Controls.Add(chkRequireSignedFiles);
+            panel1.Controls.Add(chkServerUseTls);
             panel1.Controls.Add(lblServer);
             panel1.Controls.Add(btnSendToClient);
             panel1.Controls.Add(btnSendFilesToClients);
@@ -315,6 +319,16 @@ namespace Mtf.Network.Test
             chkRequireSignedFiles.Text = "Require signed files";
             chkRequireSignedFiles.UseVisualStyleBackColor = true;
             chkRequireSignedFiles.CheckedChanged += ChkRequireSignedFiles_CheckedChanged;
+            // 
+            // chkServerUseTls
+            // 
+            chkServerUseTls.AutoSize = true;
+            chkServerUseTls.Location = new Point(240, 12);
+            chkServerUseTls.Name = "chkServerUseTls";
+            chkServerUseTls.Size = new Size(66, 19);
+            chkServerUseTls.TabIndex = 13;
+            chkServerUseTls.Text = "Use TLS";
+            chkServerUseTls.UseVisualStyleBackColor = true;
             // 
             // lblServer
             // 
@@ -444,6 +458,8 @@ namespace Mtf.Network.Test
             panel2.Controls.Add(chkClientUseEnrypt);
             panel2.Controls.Add(chkClientSignFiles);
             panel2.Controls.Add(chkClientSignFiles2);
+            panel2.Controls.Add(chkClientUseTls);
+            panel2.Controls.Add(chkClientUseTls2);
             panel2.Controls.Add(btnSendToServer2);
             panel2.Controls.Add(btnSendFilesToServer2);
             panel2.Controls.Add(label24);
@@ -509,6 +525,26 @@ namespace Mtf.Network.Test
             chkClientSignFiles2.TabIndex = 23;
             chkClientSignFiles2.Text = "Sign files";
             chkClientSignFiles2.UseVisualStyleBackColor = true;
+            // 
+            // chkClientUseTls
+            // 
+            chkClientUseTls.AutoSize = true;
+            chkClientUseTls.Location = new Point(280, 52);
+            chkClientUseTls.Name = "chkClientUseTls";
+            chkClientUseTls.Size = new Size(66, 19);
+            chkClientUseTls.TabIndex = 24;
+            chkClientUseTls.Text = "Use TLS";
+            chkClientUseTls.UseVisualStyleBackColor = true;
+            // 
+            // chkClientUseTls2
+            // 
+            chkClientUseTls2.AutoSize = true;
+            chkClientUseTls2.Location = new Point(667, 50);
+            chkClientUseTls2.Name = "chkClientUseTls2";
+            chkClientUseTls2.Size = new Size(66, 19);
+            chkClientUseTls2.TabIndex = 25;
+            chkClientUseTls2.Text = "Use TLS";
+            chkClientUseTls2.UseVisualStyleBackColor = true;
             // 
             // btnSendToServer2
             // 
@@ -1755,9 +1791,12 @@ namespace Mtf.Network.Test
         private Controls.MtfPictureBox pbVncImages;
         private CheckBox chkUseEncrypt;
         private CheckBox chkRequireSignedFiles;
+        private CheckBox chkServerUseTls;
         private CheckBox chkClientUseEnrypt;
         private CheckBox chkClientSignFiles;
         private CheckBox chkClientSignFiles2;
+        private CheckBox chkClientUseTls;
+        private CheckBox chkClientUseTls2;
         private CheckBox chkClientUseEnrypt2;
         private Button btnStartAppWithPsExec;
         private RichTextBox rtbOutput;

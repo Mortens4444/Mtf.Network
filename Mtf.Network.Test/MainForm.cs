@@ -13,6 +13,7 @@ using System.Drawing;
 using System.IO;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -35,6 +36,10 @@ namespace Mtf.Network.Test
 
         private const string FileSigningKeyPath = "file_signing_key.xml";
         private const string FileSigningPublicKeyPath = "file_signing_public_key.xml";
+        private const string TlsCertificatePath = "tls_test_server.pfx";
+        private const string TlsCertificatePassword = "test";
+
+        private X509Certificate2 tlsCertificate;
 
         public MainForm()
         {
@@ -58,7 +63,8 @@ namespace Mtf.Network.Test
                     server = new Server(listenerPort: (ushort)nudServerListeningPort.Value, ciphers: ciphers)
                     {
                         ReceivedFilesDirectory = Path.Combine(ReceivedFilesRoot, "Server"),
-                        TrustedFileSigners = GetTrustedFileSigners()
+                        TrustedFileSigners = GetTrustedFileSigners(),
+                        TlsCertificate = chkServerUseTls.Checked ? GetTlsCertificate() : null
                     };
                     server.ErrorOccurred += Server_ErrorOccurred;
                     server.DataArrived += DataArrivedEventHandler;
@@ -167,6 +173,7 @@ namespace Mtf.Network.Test
                 client = CreateClient(tbServerAddress.Text, nudServerPort, chkClientUseEnrypt, "Client1", rtbClientReceived);
                 client.DataArrived += ClientDataArrivedEventHandler;
             }
+            ApplyTls(client, chkClientUseTls);
             client.Connect();
             return client;
         }
@@ -178,6 +185,7 @@ namespace Mtf.Network.Test
                 client2 = CreateClient(tbServerAddress2.Text, nudServerPort2, chkClientUseEnrypt2, "Client2", rtbClientReceived2);
                 client2.DataArrived += ClientDataArrivedEventHandler2;
             }
+            ApplyTls(client2, chkClientUseTls2);
             client2.Connect();
             return client2;
         }
@@ -299,6 +307,55 @@ namespace Mtf.Network.Test
             {
                 RsaKeyGenerator.GenerateKeyFiles(FileSigningKeyPath, FileSigningPublicKeyPath, 2048, true);
             }
+        }
+
+        /// <summary>
+        /// The test server and the test clients share one self-signed certificate: the clients pin its hash.
+        /// </summary>
+        private void ApplyTls(Client target, CheckBox useTls)
+        {
+            if (!target.Socket.Connected)
+            {
+                target.UseTls = useTls.Checked;
+                target.TlsServerCertificateHash = useTls.Checked ? TlsSupport.GetCertificateHash(GetTlsCertificate()) : null;
+            }
+        }
+
+        private X509Certificate2 GetTlsCertificate()
+        {
+            if (tlsCertificate == null)
+            {
+                if (!File.Exists(TlsCertificatePath))
+                {
+                    CreateTlsCertificate();
+                }
+#if NETFRAMEWORK
+                tlsCertificate = new X509Certificate2(TlsCertificatePath, TlsCertificatePassword);
+#else
+                tlsCertificate = X509CertificateLoader.LoadPkcs12FromFile(TlsCertificatePath, TlsCertificatePassword);
+#endif
+            }
+            return tlsCertificate;
+        }
+
+        private static void CreateTlsCertificate()
+        {
+#if NETFRAMEWORK
+            throw new InvalidOperationException($"Start the .NET 10 build once with TLS to create {TlsCertificatePath}, or put a certificate there (password: {TlsCertificatePassword}).");
+#else
+            using (var rsa = RSA.Create(2048))
+            {
+                var request = new CertificateRequest("CN=Mtf.Network test server", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                var names = new SubjectAlternativeNameBuilder();
+                names.AddDnsName("localhost");
+                names.AddIpAddress(System.Net.IPAddress.Loopback);
+                request.CertificateExtensions.Add(names.Build());
+                using (var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10)))
+                {
+                    File.WriteAllBytes(TlsCertificatePath, certificate.Export(X509ContentType.Pfx, TlsCertificatePassword));
+                }
+            }
+#endif
         }
 
         private static string[] SelectFilesToSend()
