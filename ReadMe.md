@@ -129,6 +129,33 @@ class Program
 }
 ```
 
+### Sending Files
+
+`Client` and `Server` can send any number of files to each other over the same connection they use for messages.
+
+- **`SendFiles(params string[] filePaths)`** (client) or **`SendFiles(Socket socket, IEnumerable<string> filePaths)`** (to one client of a server)  
+  Sends the files one after the other in 64 KB chunks. Throws `FileNotFoundException` before sending anything if a file is missing. Returns `false` if the connection is not open.
+- **`SendFilesToAllClients(params string[] filePaths)`** (server)  
+  Sends the files to every connected client.
+- **`ReceivedFilesDirectory`**  
+  The folder where the receiving side saves the files. Receiving files is **off** while it is `null`; set it on the side that receives.
+- **`FileReceived`** event  
+  Raised for each file once it has been saved. `FileReceivedEventArgs` gives `FileName` (the name the sender gave), `FilePath` (where it was saved), `Length`, `FileIndex`, `FileCount`, `IsLastFile`, `TransferId` and `Socket`.
+
+The receiver keeps only the file name (no directories), replaces characters the file system rejects, and never overwrites: a second `report.pdf` is saved as `report (1).pdf`. A file that does not arrive completely (connection lost, sender aborted) is deleted and reported through `ErrorOccurred`. Messages sent before, after or between the files still arrive through `DataArrived`. The files are encrypted with the same ciphers as messages; with an RSA cipher this is slow, because RSA encrypts only about 190 bytes at a time.
+
+```csharp
+var server = new Server(listenerPort: 8080) { ReceivedFilesDirectory = @"C:\Received" };
+server.FileReceived += (sender, e) => Console.WriteLine($"{e.FileName} ({e.FileIndex + 1}/{e.FileCount}) saved to {e.FilePath}");
+server.Start();
+
+var client = new Client("127.0.0.1", 8080) { ReceivedFilesDirectory = @"C:\FromServer" };
+client.Connect();
+client.SendFiles(@"C:\Docs\a.pdf", @"C:\Docs\b.png");
+
+server.SendFilesToAllClients(@"C:\Shared\update.zip");
+```
+
 ## Class: PipeServer
 
 The `PipeServer` class is responsible for handling server-side functionality for named pipes. It accepts connections, listens for messages, and sends data asynchronously to connected clients.

@@ -77,8 +77,9 @@ namespace Mtf.Network
                 Socket.Connect(ServerHostnameOrIPAddress, ListenerPortOfServer, Timeout, NetUtils.GetLocalIPAddresses);
 
                 var socket = Socket;
+                var fileReceiver = new FileTransferReceiver(this, socket);
                 var cancellationToken = CancellationTokenSource.Token;
-                receiverTask = Task.Run(() => Receiver(socket, keyExchange, cancellationToken), cancellationToken);
+                receiverTask = Task.Run(() => Receiver(socket, keyExchange, fileReceiver, cancellationToken), cancellationToken);
 
                 // Don't let the caller send data until the server's public key has been received;
                 // otherwise every message would be encrypted with our own key, which the server cannot decrypt.
@@ -150,7 +151,7 @@ namespace Mtf.Network
             }
         }
 
-        private void Receiver(Socket socket, PeerKeyExchange keyExchange, CancellationToken cancellationToken)
+        private void Receiver(Socket socket, PeerKeyExchange keyExchange, FileTransferReceiver fileReceiver, CancellationToken cancellationToken)
         {
             if (socket == null)
             {
@@ -169,15 +170,16 @@ namespace Mtf.Network
                         Array.Copy(receiveBuffer, receivedData, num);
 
                         // Only a client that sent its own key expects one back; anything else is plain data,
-                        // even if it happens to start with the key header.
+                        // even if it happens to start with the key header. So is the inside of a file transfer frame.
                         if (keyExchange != null && keyExchange.Awaiting)
                         {
-                            ReadPeerKeyFrame(socket, keyExchange, receivedData);
+                            ReadPeerKeyFrame(socket, keyExchange, fileReceiver, receivedData);
                         }
-                        else if (keyExchange == null || !TryReadRepeatedPeerKey(socket, receivedData))
+                        else if (keyExchange == null || !fileReceiver.IsIdle || !TryReadRepeatedPeerKey(socket, fileReceiver, receivedData))
                         {
-                            OnDataArrived(socket, receivedData);
+                            ProcessReceivedData(socket, fileReceiver, receivedData);
                         }
+                        CompleteUndecidedTail(socket, fileReceiver);
                     }
                     else
                     {
@@ -208,6 +210,14 @@ namespace Mtf.Network
             {
                 EndPeerKeyExchange(keyExchange, false);
             }
+
+            // Disconnect() and Dispose() end the connection on purpose: no data or errors after that.
+            var connectionLost = !cancellationToken.IsCancellationRequested;
+            if (connectionLost)
+            {
+                fileReceiver.Flush();
+            }
+            fileReceiver.Close(connectionLost);
         }
 
         private static void EndPeerKeyExchange(PeerKeyExchange keyExchange, bool keyReceived)
@@ -229,7 +239,7 @@ namespace Mtf.Network
         /// split the frame across reads or join it with data the server sent before or after it (e.g. a
         /// broadcast to all clients while this one was still connecting).
         /// </summary>
-        private void ReadPeerKeyFrame(Socket socket, PeerKeyExchange keyExchange, byte[] data)
+        private void ReadPeerKeyFrame(Socket socket, PeerKeyExchange keyExchange, FileTransferReceiver fileReceiver, byte[] data)
         {
             var buffer = keyExchange.PendingFrame == null ? data : Concat(keyExchange.PendingFrame, data);
             keyExchange.PendingFrame = null;
@@ -240,7 +250,7 @@ namespace Mtf.Network
             {
                 // The end of the buffer may be the beginning of a header that continues in the next read.
                 var dataLength = buffer.Length - PartialPrefixLength(buffer, header);
-                DeliverData(socket, buffer, 0, dataLength);
+                DeliverData(socket, fileReceiver, buffer, 0, dataLength);
                 if (dataLength < buffer.Length)
                 {
                     keyExchange.PendingFrame = Slice(buffer, dataLength, buffer.Length - dataLength);
@@ -248,7 +258,7 @@ namespace Mtf.Network
                 return;
             }
 
-            DeliverData(socket, buffer, 0, start);
+            DeliverData(socket, fileReceiver, buffer, 0, start);
 
             var terminator = Encoding.GetBytes(RsaKeyCommand.KeyTerminator);
             var end = IndexOf(buffer, terminator, start + header.Length);
@@ -278,7 +288,7 @@ namespace Mtf.Network
             }
 
             var restStart = end + terminator.Length;
-            DeliverData(socket, buffer, restStart, buffer.Length - restStart);
+            DeliverData(socket, fileReceiver, buffer, restStart, buffer.Length - restStart);
         }
 
         /// <summary>
@@ -286,7 +296,7 @@ namespace Mtf.Network
         /// key this client sent again. Only a whole frame at the start of a read is taken as one, so ordinary
         /// data is never held back or split.
         /// </summary>
-        private bool TryReadRepeatedPeerKey(Socket socket, byte[] data)
+        private bool TryReadRepeatedPeerKey(Socket socket, FileTransferReceiver fileReceiver, byte[] data)
         {
             var header = Encoding.GetBytes(RsaCipher.RsaKeyHeader);
             if (data.Length < header.Length || !Matches(data, 0, header, header.Length))
@@ -312,15 +322,15 @@ namespace Mtf.Network
             }
 
             var restStart = end + terminator.Length;
-            DeliverData(socket, data, restStart, data.Length - restStart);
+            DeliverData(socket, fileReceiver, data, restStart, data.Length - restStart);
             return true;
         }
 
-        private void DeliverData(Socket socket, byte[] buffer, int offset, int count)
+        private void DeliverData(Socket socket, FileTransferReceiver fileReceiver, byte[] buffer, int offset, int count)
         {
             if (count > 0)
             {
-                OnDataArrived(socket, Slice(buffer, offset, count));
+                ProcessReceivedData(socket, fileReceiver, Slice(buffer, offset, count));
             }
         }
 

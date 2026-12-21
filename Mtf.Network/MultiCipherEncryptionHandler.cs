@@ -128,6 +128,25 @@ namespace Mtf.Network
             }
         }
 
+        /// <summary>
+        /// Returns the longest data <see cref="Encrypt"/> can take at once: an RSA cipher encrypts only a little less
+        /// than its key length. Int32.MaxValue when no cipher limits it.
+        /// </summary>
+        internal int GetMaxEncryptBlockSize()
+        {
+            var result = Int32.MaxValue;
+            foreach (var cipher in encryptCiphers)
+            {
+                if (cipher is RsaCipher rsaCipher && rsaCipher.PublicKeyParameters.Modulus != null)
+                {
+                    // OAEP with SHA-256 needs 2 * 32 + 2 bytes of the block, PKCS#1 v1.5 needs 11.
+                    var overhead = UsesOaepPadding(rsaCipher) ? 66 : 11;
+                    result = Math.Min(result, Math.Max(1, rsaCipher.PublicKeyParameters.Modulus.Length - overhead));
+                }
+            }
+            return result;
+        }
+
         private void ReplaceEncryptCipher(int index, ICipher cipher, bool owned)
         {
             var previous = encryptCiphers[index];

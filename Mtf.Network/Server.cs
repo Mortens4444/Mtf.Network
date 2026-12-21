@@ -28,6 +28,8 @@ namespace Mtf.Network
 
         private readonly ConcurrentDictionary<Socket, MultiCipherEncryptionHandler> clientEncryptionHandlers = new ConcurrentDictionary<Socket, MultiCipherEncryptionHandler>();
 
+        private readonly ConcurrentDictionary<Socket, FileTransferReceiver> fileReceivers = new ConcurrentDictionary<Socket, FileTransferReceiver>();
+
         private readonly List<ICommand> RegisteredCommands = LoadCommands(typeof(RsaKeyCommand).Namespace);
 
         public Server(AddressFamily addressFamily = AddressFamily.InterNetwork,
@@ -132,6 +134,7 @@ namespace Mtf.Network
                     Socket = clientSocket
                 };
 
+                fileReceivers[clientSocket] = new FileTransferReceiver(this, clientSocket);
                 ConnectedClients.TryAdd(clientSocket, clientSocket.RemoteEndPoint.ToString());
 
                 state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
@@ -177,6 +180,7 @@ namespace Mtf.Network
             }
 
             var clientSocket = state.Socket;
+            _ = fileReceivers.TryGetValue(clientSocket, out var fileReceiver);
             try
             {
                 if (clientSocket.IsSocketConnected())
@@ -187,22 +191,28 @@ namespace Mtf.Network
                         var bytes = new byte[read];
                         Array.Copy(state.Buffer, 0, bytes, 0, read);
 
-                        var message = Encoding.GetString(bytes);
-                        foreach (var command in RegisteredCommands)
+                        // The inside of a file transfer frame is never a command, even if it looks like one.
+                        if (fileReceiver == null || fileReceiver.IsIdle)
                         {
-                            if (command.CanHandle(message))
+                            var message = Encoding.GetString(bytes);
+                            foreach (var command in RegisteredCommands)
                             {
-                                command.Execute(message, clientSocket, this);
-                                state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
-                                return;
+                                if (command.CanHandle(message))
+                                {
+                                    command.Execute(message, clientSocket, this);
+                                    state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
+                                    return;
+                                }
                             }
                         }
 
-                        OnDataArrived(clientSocket, bytes);
+                        ProcessReceivedData(clientSocket, fileReceiver, bytes);
+                        CompleteUndecidedTail(clientSocket, fileReceiver);
                         state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
                     }
                     else
                     {
+                        fileReceiver?.Flush();
                         Console.WriteLine($"{nameof(Server)} {nameof(ServerReadCallback)} - Client {clientSocket?.RemoteEndPoint} disconnected gracefully.");
                         RemoveClient(clientSocket);
                         clientSocket.CloseSocket();
@@ -210,6 +220,7 @@ namespace Mtf.Network
                 }
                 else
                 {
+                    fileReceiver?.Flush();
                     Console.Error.WriteLine($"{nameof(Server)} {nameof(ServerReadCallback)} - Client {clientSocket?.RemoteEndPoint} detected as disconnected before EndReceive.");
                     RemoveClient(clientSocket);
                     clientSocket.CloseSocket();
@@ -246,6 +257,11 @@ namespace Mtf.Network
         protected override void DisposeManagedResources()
         {
             Stop();
+            foreach (var fileReceiver in fileReceivers.Values)
+            {
+                fileReceiver.Close(false);
+            }
+            fileReceivers.Clear();
             foreach (var client in ConnectedClients.Keys)
             {
                 client.CloseSocket();
@@ -261,6 +277,10 @@ namespace Mtf.Network
 
         private string RemoveClient(Socket clientSocket)
         {
+            if (fileReceivers.TryRemove(clientSocket, out var fileReceiver))
+            {
+                fileReceiver.Close(true);
+            }
             ClientPublicKeys.TryRemove(clientSocket, out _);
             if (clientEncryptionHandlers.TryRemove(clientSocket, out var handler))
             {
@@ -285,6 +305,35 @@ namespace Mtf.Network
                     if (Logger != null)
                     {
                         LogErrorAction(Logger, this, $"Sending data failed to {value}", ex);
+                    }
+                    OnErrorOccurred(ex);
+                }
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Sends the files to every connected client; see <see cref="Communicator.SendFiles(Socket, IEnumerable{string})"/>.
+        /// A client the files cannot be sent to is disconnected.
+        /// </summary>
+        /// <returns>False if the files could not be sent to some client.</returns>
+        public bool SendFilesToAllClients(params string[] filePaths)
+        {
+            var result = true;
+            foreach (var clientSocket in ConnectedClients.Keys.ToList())
+            {
+                try
+                {
+                    result &= SendFiles(clientSocket, filePaths);
+                }
+                catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException)
+                {
+                    result = false;
+                    var value = RemoveClient(clientSocket);
+                    clientSocket.CloseSocket();
+                    if (Logger != null)
+                    {
+                        LogErrorAction(Logger, this, $"Sending files failed to {value}", ex);
                     }
                     OnErrorOccurred(ex);
                 }
