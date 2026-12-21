@@ -10,6 +10,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -65,6 +66,26 @@ namespace Mtf.Network
 
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<byte[]>> pendingChallenges = new ConcurrentDictionary<Guid, TaskCompletionSource<byte[]>>();
 
+        /// <summary>
+        /// The TLS streams of the connections wrapped in TLS; everything sent to such a socket goes through its stream.
+        /// </summary>
+        private readonly ConcurrentDictionary<Socket, TlsChannel> tlsChannels = new ConcurrentDictionary<Socket, TlsChannel>();
+
+        /// <summary>
+        /// A TLS stream and the lock that keeps the writes of several threads apart (TLS cannot write twice at the same time).
+        /// </summary>
+        private sealed class TlsChannel
+        {
+            public TlsChannel(SslStream stream)
+            {
+                Stream = stream;
+            }
+
+            public SslStream Stream { get; }
+
+            public object WriteLock { get; } = new object();
+        }
+
         public Communicator(AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType, ushort listenerPortOfServer, params ICipher[] ciphers)
         {
             ListenerPortOfServer = listenerPortOfServer;
@@ -103,7 +124,7 @@ namespace Mtf.Network
                 {
                     if (appendNewLine)
                     {
-                        Socket.Send(Encoding.GetBytes(Environment.NewLine));
+                        _ = Send(Socket, Encoding.GetBytes(Environment.NewLine), false, false);
                     }
                     return true;
                 }
@@ -117,7 +138,14 @@ namespace Mtf.Network
 
         public Task<bool> SendAsync(byte[] bytes, bool appendNewLine = false)
         {
-            return SocketSendHelper.SendAsync(Socket, bytes, appendNewLine, Encoding, GetEncryptionHandler(Socket));
+            var socket = Socket;
+            var tls = GetTlsChannel(socket);
+            if (tls != null)
+            {
+                var encryptionHandler = GetEncryptionHandler(socket);
+                return Task.Run(() => SendTls(tls, socket, bytes, appendNewLine, true, encryptionHandler));
+            }
+            return SocketSendHelper.SendAsync(socket, bytes, appendNewLine, Encoding, GetEncryptionHandler(socket));
         }
 
         public bool Send(Socket socket, string message, bool appendNewLine = false)
@@ -127,12 +155,98 @@ namespace Mtf.Network
 
         public Task<bool> SendAsync(Socket socket, string message, bool appendNewLine = false)
         {
-            return SocketSendHelper.SendAsync(socket, ConvertMessageToData(message, appendNewLine), appendNewLine, Encoding, GetEncryptionHandler(socket));
+            var data = ConvertMessageToData(message, appendNewLine);
+            var tls = GetTlsChannel(socket);
+            if (tls != null)
+            {
+                var encryptionHandler = GetEncryptionHandler(socket);
+                return Task.Run(() => SendTls(tls, socket, data, appendNewLine, true, encryptionHandler));
+            }
+            return SocketSendHelper.SendAsync(socket, data, appendNewLine, Encoding, GetEncryptionHandler(socket));
         }
 
         public bool Send(Socket socket, byte[] bytes, bool appendNewLine = false, bool encryptData = true)
         {
-            return SocketSendHelper.Send(socket, bytes, socket, appendNewLine, encryptData, Encoding, GetEncryptionHandler(socket));
+            var tls = GetTlsChannel(socket);
+            return tls == null
+                ? SocketSendHelper.Send(socket, bytes, socket, appendNewLine, encryptData, Encoding, GetEncryptionHandler(socket))
+                : SendTls(tls, socket, bytes, appendNewLine, encryptData, GetEncryptionHandler(socket));
+        }
+
+        /// <summary>
+        /// Sends through the TLS stream of the connection, as one write: writes from several threads are not mixed.
+        /// Returns false if the connection is not open or the TLS stream failed.
+        /// </summary>
+        private bool SendTls(TlsChannel tls, Socket socket, byte[] bytes, bool appendNewLine, bool encryptData, MultiCipherEncryptionHandler encryptionHandler)
+        {
+            if (bytes == null)
+            {
+                throw new ArgumentNullException(nameof(bytes), "Data to send cannot be null.");
+            }
+            if (socket?.Connected != true)
+            {
+                return false;
+            }
+
+            if (encryptData && encryptionHandler != null)
+            {
+                bytes = encryptionHandler.Transform(bytes, true);
+            }
+            if (appendNewLine)
+            {
+                var newLine = Encoding.GetBytes(Environment.NewLine);
+                var joined = new byte[bytes.Length + newLine.Length];
+                Buffer.BlockCopy(bytes, 0, joined, 0, bytes.Length);
+                Buffer.BlockCopy(newLine, 0, joined, bytes.Length, newLine.Length);
+                bytes = joined;
+            }
+
+            try
+            {
+                lock (tls.WriteLock)
+                {
+                    tls.Stream.Write(bytes, 0, bytes.Length);
+                }
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException || ex is ObjectDisposedException)
+            {
+                return false;
+            }
+        }
+
+        internal void RegisterTlsStream(Socket socket, SslStream tls)
+        {
+            tlsChannels[socket] = new TlsChannel(tls);
+        }
+
+        /// <summary>
+        /// Returns the TLS stream of the connection on <paramref name="socket"/>, or null if it is not wrapped in TLS.
+        /// </summary>
+        internal SslStream GetTlsStream(Socket socket)
+        {
+            return GetTlsChannel(socket)?.Stream;
+        }
+
+        private TlsChannel GetTlsChannel(Socket socket)
+        {
+            return socket != null && tlsChannels.TryGetValue(socket, out var tls) ? tls : null;
+        }
+
+        internal void CloseTlsStream(Socket socket)
+        {
+            if (socket != null && tlsChannels.TryRemove(socket, out var tls))
+            {
+                tls.Stream.Dispose();
+            }
+        }
+
+        internal void CloseTlsStreams()
+        {
+            foreach (var socket in tlsChannels.Keys.ToList())
+            {
+                CloseTlsStream(socket);
+            }
         }
 
         /// <summary>
@@ -400,12 +514,13 @@ namespace Mtf.Network
         /// </summary>
         private bool SendFileFrame(Socket socket, byte[] frame)
         {
-            return SocketSendHelper.Send(socket, frame, socket, false, false, Encoding, null);
+            return Send(socket, frame, false, false);
         }
 
         protected override void DisposeManagedResources()
         {
             // Close even when no longer connected (e.g. after Disconnect()), or the handle leaks.
+            CloseTlsStreams();
             Socket.CloseSocket();
             Socket = null;
         }

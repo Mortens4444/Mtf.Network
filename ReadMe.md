@@ -166,7 +166,7 @@ The receiver can require every file to be signed by a sender it trusts. This is 
 - **Rejected before written:** the start of a file is checked before anything is written. The content is written to a `.part` file and gets its own name only when its signature has been checked at the end.
 - Signing waits for the receiver's answer, so do not call `SendFiles` with a signing key from a `DataArrived` or `FileReceived` handler of the same connection (it throws `InvalidOperationException`). A receiver that does not receive files does not answer: `SendFiles` throws `TimeoutException` after 10 seconds.
 
-Signatures protect the files against being forged, changed or replayed by a man in the middle, but not against being read: the key exchange of the ciphers does not authenticate the peer, so an active man in the middle can read what is sent. Do not send secrets this way over an untrusted network.
+Signatures protect the files against being forged, changed or replayed by a man in the middle, but not against being read: the key exchange of the ciphers does not authenticate the peer, so an active man in the middle can read what is sent. Use TLS for that (see [Secure Communication](#secure-communication-between-server-and-client)).
 
 ```csharp
 // Once, on the developer's machine: the private key stays there, the public key goes to the server.
@@ -185,6 +185,86 @@ var client = new Client("server.example.com", 8080)
 client.Connect();
 client.SendFiles(@"C:\App\app.py");
 ```
+
+## Secure Communication between Server and Client
+
+What protects against what:
+
+| Threat | Protection |
+|---|---|
+| Someone between the client and the server (a man in the middle) **reads** messages or files | TLS: `Server.TlsCertificate` + `Client.UseTls` |
+| A man in the middle **changes** messages or files, or pretends to be the server | TLS, with the server's certificate checked by the client (a trusted issuer, or the pinned hash of a self-signed certificate) |
+| Someone who is not the developer **sends files** the server would act on (e.g. an update) | Signed files: `Client.FileSigningKey` + `Server.TrustedFileSigners` |
+| A recorded file transfer is **sent again** (e.g. to install an old version) | Signed files: every transfer is signed together with a random challenge of the receiver |
+
+The ciphers of the constructors (`CaesarCipher`, `RsaCipher`) are not a protection against a man in the middle: their key exchange does not check who sent the key. With TLS they are not needed.
+
+TLS checks the **server** only: anyone who reaches the port can connect and send messages. Treat the messages from clients as untrusted, and let only signed files trigger anything important.
+
+### 1. A certificate for the server
+
+**Self-signed** (no domain name needed; the clients pin its hash):
+
+```powershell
+# Windows (PowerShell)
+$cert = New-SelfSignedCertificate -Subject "CN=MyServer" -DnsName "myserver" -KeyAlgorithm RSA -KeyLength 2048 `
+    -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddYears(10) -KeyExportPolicy Exportable
+Export-PfxCertificate -Cert $cert -FilePath server.pfx -Password (Read-Host -AsSecureString "PFX password")
+Remove-Item $cert.PSPath
+```
+
+```bash
+# Linux (OpenSSL)
+openssl req -x509 -newkey rsa:2048 -nodes -keyout server.key -out server.crt -days 3650 -subj "/CN=myserver"
+openssl pkcs12 -export -out server.pfx -inkey server.key -in server.crt
+openssl x509 -in server.crt -noout -fingerprint -sha256   # the hash the clients pin
+```
+
+**Issued by a trusted authority** (e.g. Let's Encrypt for a domain name): convert it to a `.pfx` the same way; the clients then need no pinned hash, only the domain name.
+
+Keep `server.pfx` and its password on the server only; never commit them.
+
+### 2. Server
+
+```csharp
+var certificate = X509CertificateLoader.LoadPkcs12FromFile("server.pfx", pfxPassword); // .NET 9+;
+                                                         // earlier: new X509Certificate2("server.pfx", pfxPassword)
+var server = new Server(listenerPort: 8080)
+{
+    TlsCertificate = certificate,
+    ReceivedFilesDirectory = @"C:\Received",
+    TrustedFileSigners = new[] { RsaKeyLoader.LoadRsaParametersFromXml("signing_public_key.xml", false) }
+};
+server.Start();
+Console.WriteLine($"Certificate hash for the clients: {server.TlsCertificateHash}");
+```
+
+### 3. Client
+
+```csharp
+var client = new Client("myserver.example.com", 8080)
+{
+    UseTls = true,
+    TlsServerCertificateHash = "3A:7F:...",   // self-signed certificate: its SHA-256 hash (colons, spaces and case do not matter)
+    // TlsTargetHost = "myserver.example.com", // certificate of a trusted authority: the name it was issued for (default: the server address)
+    FileSigningKey = RsaKeyLoader.LoadRsaParametersFromXml("signing_key.xml", true)
+};
+client.Connect();            // throws AuthenticationException if the certificate is not the expected one
+client.Send("hello");
+client.SendFiles(@"C:\App\app.py");
+```
+
+Everything goes through TLS once `Connect()` returns: messages, files, both directions. A client without TLS cannot talk to a TLS server (the handshake fails and the server reports it through `ErrorOccurred`).
+
+### Checklist for a server reachable from the internet
+
+- `TlsCertificate` on the server; `UseTls` and a pinned `TlsServerCertificateHash` (or a certificate of a trusted authority) on every client.
+- `TrustedFileSigners` on the server; the signing private key only on the developer's machine.
+- `ReceivedFilesDirectory` is a folder of its own, nothing else reads files from it.
+- The firewall opens only the server's port.
+- Renew the certificate before it expires and give the clients the new hash.
+
+TLS uses the operating system's protocols: TLS 1.2 or 1.3 on .NET 10, TLS 1.2 on .NET Framework 4.6.2 and .NET Standard 2.0.
 
 ## Class: PipeServer
 

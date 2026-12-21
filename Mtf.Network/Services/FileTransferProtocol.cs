@@ -92,7 +92,9 @@ namespace Mtf.Network.Services
         /// How long the receiver waits for the rest of a magic whose beginning ended a read, before it passes the bytes on
         /// as ordinary data. The sender writes a frame with one Send call, so its rest is normally already on the way.
         /// </summary>
-        public const int UndecidedTailWaitMicroseconds = 100 * 1000;
+        public const int UndecidedTailWaitMilliseconds = 100;
+
+        public const int UndecidedTailWaitMicroseconds = UndecidedTailWaitMilliseconds * 1000;
 
         public const int NonceLength = 32;
 

@@ -7,7 +7,9 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -63,6 +65,24 @@ namespace Mtf.Network
 
         public string ServerHostnameOrIPAddress { get; set; }
 
+        /// <summary>
+        /// Whether Connect() wraps the connection in TLS, so that nobody between the client and the server can read or
+        /// change what they send. The server must have a <see cref="Server.TlsCertificate"/>.
+        /// </summary>
+        public bool UseTls { get; set; }
+
+        /// <summary>
+        /// The name the server's certificate must be issued for. Null: <see cref="ServerHostnameOrIPAddress"/>.
+        /// </summary>
+        public string TlsTargetHost { get; set; }
+
+        /// <summary>
+        /// The SHA-256 hash of the server's certificate (<see cref="Server.TlsCertificateHash"/>). When set, only that
+        /// certificate is accepted, whoever issued it: this is how a self-signed certificate is trusted. Null: the operating
+        /// system checks the certificate (a trusted issuer, the name of <see cref="TlsTargetHost"/>, the validity period).
+        /// </summary>
+        public string TlsServerCertificateHash { get; set; }
+
         public int ListenerPortOfClient => ((IPEndPoint)Socket.LocalEndPoint)?.Port ?? Constants.NotFound;
 
         public void Connect()
@@ -77,6 +97,10 @@ namespace Mtf.Network
 
                 CancellationTokenSource = new CancellationTokenSource();
                 Socket.Connect(ServerHostnameOrIPAddress, ListenerPortOfServer, Timeout, NetUtils.GetLocalIPAddresses);
+                if (UseTls)
+                {
+                    AuthenticateTls();
+                }
 
                 var socket = Socket;
                 var fileReceiver = new FileTransferReceiver(this, socket);
@@ -92,6 +116,39 @@ namespace Mtf.Network
                     WaitForPeerKey(keyExchange);
                 }
             }
+        }
+
+        /// <summary>
+        /// Runs the TLS handshake on the connected socket; everything sent and received afterwards goes through TLS.
+        /// </summary>
+        private void AuthenticateTls()
+        {
+            var socket = Socket;
+            var tls = new SslStream(new NetworkStream(socket, false), false, ValidateServerCertificate);
+            try
+            {
+                var targetHost = String.IsNullOrEmpty(TlsTargetHost) ? ServerHostnameOrIPAddress : TlsTargetHost;
+#if NET5_0_OR_GREATER
+                TlsSupport.Complete(tls.AuthenticateAsClientAsync(targetHost));
+#else
+                TlsSupport.Complete(tls.AuthenticateAsClientAsync(targetHost, null, TlsSupport.LegacyProtocols, false));
+#endif
+            }
+            catch
+            {
+                tls.Dispose();
+                AbortConnection();
+                throw;
+            }
+            RegisterTlsStream(socket, tls);
+        }
+
+        private bool ValidateServerCertificate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors)
+        {
+            var pinnedHash = TlsServerCertificateHash;
+            return String.IsNullOrWhiteSpace(pinnedHash)
+                ? sslPolicyErrors == SslPolicyErrors.None
+                : TlsSupport.HashMatches(pinnedHash, certificate);
         }
 
         internal override FileTransferReceiver GetFileReceiver(Socket socket)
@@ -117,6 +174,7 @@ namespace Mtf.Network
         private void AbortConnection()
         {
             CancellationTokenSource.Cancel();
+            CloseTlsStream(Socket);
             Socket.CloseSocket();
             CreateSocket();
         }
@@ -129,6 +187,7 @@ namespace Mtf.Network
                 // keep the local port, and reconnecting to the same server from it fails (WSAEADDRINUSE) while the
                 // old connection is in TIME_WAIT; it also blocked while a Receive() was pending.
                 CancellationTokenSource?.Cancel();
+                CloseTlsStream(Socket);
                 Socket.CloseSocket();
                 CreateSocket();
             }
@@ -166,12 +225,15 @@ namespace Mtf.Network
                 throw new InvalidOperationException("Socket is not initialized.");
             }
 
+            var tls = GetTlsStream(socket);
             var receiveBuffer = new byte[BufferSize];
             while (!cancellationToken.IsCancellationRequested && socket.IsSocketConnected())
             {
+                var reading = true;
                 try
                 {
-                    var num = socket.Receive(receiveBuffer, receiveBuffer.Length, SocketFlags.None);
+                    var num = tls == null ? socket.Receive(receiveBuffer, receiveBuffer.Length, SocketFlags.None) : ReadTls(tls, receiveBuffer, fileReceiver);
+                    reading = false;
                     if (num > 0)
                     {
                         var receivedData = new byte[num];
@@ -187,7 +249,10 @@ namespace Mtf.Network
                         {
                             ProcessReceivedData(socket, fileReceiver, receivedData);
                         }
-                        CompleteUndecidedTail(socket, fileReceiver);
+                        if (tls == null)
+                        {
+                            CompleteUndecidedTail(socket, fileReceiver);
+                        }
                     }
                     else
                     {
@@ -196,9 +261,10 @@ namespace Mtf.Network
                         break;
                     }
                 }
-                catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException)
+                catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException || (reading && ex is IOException))
                 {
-                    // Dispose() closes the socket to unblock Receive(); that is not an error.
+                    // Dispose() closes the socket to unblock Receive(); that is not an error. A TLS stream reports a
+                    // broken connection with an IOException.
                     if (!cancellationToken.IsCancellationRequested)
                     {
                         OnErrorOccurred(ex);
@@ -226,6 +292,20 @@ namespace Mtf.Network
                 fileReceiver.Flush();
             }
             fileReceiver.Close(connectionLost);
+        }
+
+        /// <summary>
+        /// Reads from the TLS stream. A socket cannot tell whether TLS has more data buffered, so a beginning of a file
+        /// transfer frame at the end of the previous read is passed on as data only if this read does not complete soon.
+        /// </summary>
+        private static int ReadTls(SslStream tls, byte[] buffer, FileTransferReceiver fileReceiver)
+        {
+            var read = tls.ReadAsync(buffer, 0, buffer.Length);
+            if (fileReceiver.HasUndecidedTail && !((IAsyncResult)read).AsyncWaitHandle.WaitOne(FileTransferProtocol.UndecidedTailWaitMilliseconds))
+            {
+                fileReceiver.Flush();
+            }
+            return read.GetAwaiter().GetResult();
         }
 
         private static void EndPeerKeyExchange(PeerKeyExchange keyExchange, bool keyReceived)

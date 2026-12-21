@@ -212,7 +212,18 @@ namespace Mtf.Network
                 var data = pending;
                 pending = null;
                 pendingUndecided = false;
-                Deliver(data, 0, data.Length);
+
+                // Handlers of the data run on the reading thread here too.
+                var readingThreadId = ReadingThreadId;
+                ReadingThreadId = Environment.CurrentManagedThreadId;
+                try
+                {
+                    Deliver(data, 0, data.Length);
+                }
+                finally
+                {
+                    ReadingThreadId = readingThreadId;
+                }
             }
         }
 

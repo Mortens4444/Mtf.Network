@@ -9,12 +9,16 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Mtf.Network
 {
@@ -26,9 +30,27 @@ namespace Mtf.Network
 
         public IPAddress IpAddress { get; private set; }
 
+        /// <summary>
+        /// The certificate (with its private key) that wraps every client connection in TLS, so that nobody between the
+        /// clients and the server can read or change what they send. The clients must set <see cref="Client.UseTls"/>.
+        /// Null: no TLS. It applies to the connections accepted after it is set.
+        /// </summary>
+        public X509Certificate2 TlsCertificate { get; set; }
+
+        /// <summary>
+        /// The SHA-256 hash of <see cref="TlsCertificate"/>: give it to the clients as <see cref="Client.TlsServerCertificateHash"/>
+        /// when the certificate is self-signed.
+        /// </summary>
+        public string TlsCertificateHash => TlsCertificate == null ? null : TlsSupport.GetCertificateHash(TlsCertificate);
+
         private readonly ConcurrentDictionary<Socket, MultiCipherEncryptionHandler> clientEncryptionHandlers = new ConcurrentDictionary<Socket, MultiCipherEncryptionHandler>();
 
         private readonly ConcurrentDictionary<Socket, FileTransferReceiver> fileReceivers = new ConcurrentDictionary<Socket, FileTransferReceiver>();
+
+        /// <summary>
+        /// Clients whose TLS handshake is still running: they are not in <see cref="ConnectedClients"/> yet.
+        /// </summary>
+        private readonly ConcurrentDictionary<Socket, byte> clientsInTlsHandshake = new ConcurrentDictionary<Socket, byte>();
 
         private readonly List<ICommand> RegisteredCommands = LoadCommands(typeof(RsaKeyCommand).Namespace);
 
@@ -134,15 +156,23 @@ namespace Mtf.Network
             {
                 var clientSocket = socket.EndAccept(ar);
 
-                var state = new StateObject
+                var certificate = TlsCertificate;
+                if (certificate != null)
                 {
-                    Socket = clientSocket
-                };
+                    _ = ServeTlsClientAsync(clientSocket, certificate, cts);
+                }
+                else
+                {
+                    var state = new StateObject
+                    {
+                        Socket = clientSocket
+                    };
 
-                fileReceivers[clientSocket] = new FileTransferReceiver(this, clientSocket);
-                ConnectedClients.TryAdd(clientSocket, clientSocket.RemoteEndPoint.ToString());
+                    fileReceivers[clientSocket] = new FileTransferReceiver(this, clientSocket);
+                    ConnectedClients.TryAdd(clientSocket, clientSocket.RemoteEndPoint.ToString());
 
-                state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
+                    state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
+                }
             }
             catch (Exception ex) when (cts.IsCancellationRequested && (ex is ObjectDisposedException || ex is SocketException))
             {
@@ -196,22 +226,7 @@ namespace Mtf.Network
                         var bytes = new byte[read];
                         Array.Copy(state.Buffer, 0, bytes, 0, read);
 
-                        // The inside of a file transfer frame is never a command, even if it looks like one.
-                        if (fileReceiver == null || fileReceiver.IsIdle)
-                        {
-                            var message = Encoding.GetString(bytes);
-                            foreach (var command in RegisteredCommands)
-                            {
-                                if (command.CanHandle(message))
-                                {
-                                    command.Execute(message, clientSocket, this);
-                                    state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
-                                    return;
-                                }
-                            }
-                        }
-
-                        ProcessReceivedData(clientSocket, fileReceiver, bytes);
+                        HandleReceivedBytes(clientSocket, fileReceiver, bytes);
                         CompleteUndecidedTail(clientSocket, fileReceiver);
                         state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
                     }
@@ -259,6 +274,112 @@ namespace Mtf.Network
             }
         }
 
+        /// <summary>
+        /// Runs a command the bytes carry, or passes them on as data.
+        /// </summary>
+        private void HandleReceivedBytes(Socket clientSocket, FileTransferReceiver fileReceiver, byte[] bytes)
+        {
+            // The inside of a file transfer frame is never a command, even if it looks like one.
+            if (fileReceiver == null || fileReceiver.IsIdle)
+            {
+                var message = Encoding.GetString(bytes);
+                foreach (var command in RegisteredCommands)
+                {
+                    if (command.CanHandle(message))
+                    {
+                        command.Execute(message, clientSocket, this);
+                        return;
+                    }
+                }
+            }
+
+            ProcessReceivedData(clientSocket, fileReceiver, bytes);
+        }
+
+        /// <summary>
+        /// Runs the TLS handshake with a client, then reads from it until it disconnects.
+        /// </summary>
+        private async Task ServeTlsClientAsync(Socket clientSocket, X509Certificate2 certificate, CancellationTokenSource cts)
+        {
+            SslStream tls = null;
+            clientsInTlsHandshake[clientSocket] = 0;
+            try
+            {
+                tls = new SslStream(new NetworkStream(clientSocket, false), false);
+#if NET5_0_OR_GREATER
+                var handshake = tls.AuthenticateAsServerAsync(certificate);
+#else
+                var handshake = tls.AuthenticateAsServerAsync(certificate, false, TlsSupport.LegacyProtocols, false);
+#endif
+                if (await Task.WhenAny(handshake, Task.Delay(TlsSupport.HandshakeTimeoutMilliseconds)).ConfigureAwait(false) != handshake)
+                {
+                    _ = handshake.ContinueWith(t => t.Exception, TaskScheduler.Default);
+                    throw new TimeoutException($"The TLS handshake with {clientSocket.RemoteEndPoint} did not complete within {TlsSupport.HandshakeTimeoutMilliseconds} ms.");
+                }
+                await handshake.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                tls?.Dispose();
+                clientSocket.CloseSocket();
+                if (!cts.IsCancellationRequested)
+                {
+                    OnErrorOccurred(ex);
+                }
+                return;
+            }
+            finally
+            {
+                _ = clientsInTlsHandshake.TryRemove(clientSocket, out _);
+            }
+
+            var fileReceiver = new FileTransferReceiver(this, clientSocket);
+            RegisterTlsStream(clientSocket, tls);
+            fileReceivers[clientSocket] = fileReceiver;
+            ConnectedClients.TryAdd(clientSocket, clientSocket.RemoteEndPoint.ToString());
+
+            var buffer = new byte[Constants.MaxBufferSize];
+            var connectionLost = true;
+            try
+            {
+                while (true)
+                {
+                    var read = tls.ReadAsync(buffer, 0, buffer.Length);
+
+                    // TLS may have the rest of a frame buffered already, which the socket cannot tell.
+                    if (fileReceiver.HasUndecidedTail && await Task.WhenAny(read, Task.Delay(FileTransferProtocol.UndecidedTailWaitMilliseconds)).ConfigureAwait(false) != read)
+                    {
+                        fileReceiver.Flush();
+                    }
+
+                    var count = await read.ConfigureAwait(false);
+                    if (count == 0)
+                    {
+                        fileReceiver.Flush();
+                        break;
+                    }
+
+                    var bytes = new byte[count];
+                    Array.Copy(buffer, 0, bytes, 0, count);
+                    HandleReceivedBytes(clientSocket, fileReceiver, bytes);
+                }
+            }
+            catch (Exception ex)
+            {
+                // Dispose() closes the connections; that is not an error.
+                connectionLost = !cts.IsCancellationRequested || !(ex is IOException || ex is ObjectDisposedException || ex is SocketException);
+                if (connectionLost)
+                {
+                    OnErrorOccurred(ex);
+                }
+            }
+            finally
+            {
+                _ = RemoveClient(clientSocket);
+                clientSocket.CloseSocket();
+            }
+        }
+
         protected override void DisposeManagedResources()
         {
             Stop();
@@ -267,7 +388,8 @@ namespace Mtf.Network
                 fileReceiver.Close(false);
             }
             fileReceivers.Clear();
-            foreach (var client in ConnectedClients.Keys)
+            CloseTlsStreams();
+            foreach (var client in clientsInTlsHandshake.Keys.Concat(ConnectedClients.Keys).ToList())
             {
                 client.CloseSocket();
             }
@@ -286,6 +408,7 @@ namespace Mtf.Network
             {
                 fileReceiver.Close(true);
             }
+            CloseTlsStream(clientSocket);
             ClientPublicKeys.TryRemove(clientSocket, out _);
             if (clientEncryptionHandlers.TryRemove(clientSocket, out var handler))
             {
