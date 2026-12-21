@@ -129,6 +129,10 @@ class Program
 }
 ```
 
+### Screen streaming over a slow network
+
+`ImageCaptureServer` sends every client its frames on a thread of its own, and only the newest frame waits: when a client (e.g. on WiFi) cannot take the frames as fast as `FPS` produces them, it gets fewer frames instead of a growing delay, and it does not slow down the capture or the other clients. `GetSkippedFrames(clientSocket)` tells how many frames a client has missed so far; if it keeps growing, lower `FPS` or the image size. `VideoCaptureClient` reads in pieces of 64 KB and finds the frames without searching the received data again for every piece.
+
 ### Sending Files
 
 `Client` and `Server` can send any number of files to each other over the same connection they use for messages.

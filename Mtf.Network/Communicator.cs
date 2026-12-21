@@ -62,7 +62,10 @@ namespace Mtf.Network
         /// </summary>
         public IReadOnlyCollection<RSAParameters> TrustedFileSigners { get; set; }
 
-        protected int BufferSize { get; set; } = Constants.MaxBufferSize;
+        /// <summary>
+        /// How much one read from the connection may return.
+        /// </summary>
+        protected internal int BufferSize { get; set; } = Constants.MaxBufferSize;
 
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource<byte[]>> pendingChallenges = new ConcurrentDictionary<Guid, TaskCompletionSource<byte[]>>();
 

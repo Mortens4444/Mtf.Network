@@ -29,8 +29,19 @@ namespace Mtf.Network
         private readonly ProtocolType protocolType;
         private readonly ICipher[] ciphers;
 
+        /// <summary>
+        /// How much one read from the connection may return. Larger reads mean fewer, cheaper rounds of frame parsing.
+        /// </summary>
+        internal const int ReadSize = 64 * 1024;
+
         private MemoryStream receiveBuffer;
         private long processedPosition;
+
+        /// <summary>
+        /// Where the search for the end of an incomplete PNG frame goes on, so that every read does not search the
+        /// whole frame again. Zero: from the beginning of the frame.
+        /// </summary>
+        private long pngEndSearchPosition;
         private Client client;
         private int started;
         private bool disposed;
@@ -78,7 +89,8 @@ namespace Mtf.Network
             {
                 client = new Client(serverIp, serverPort, addressFamily, socketType, protocolType, ciphers)
                 {
-                    Timeout = timeout
+                    Timeout = timeout,
+                    BufferSize = ReadSize
                 };
                 client.DataArrived += ClientDataArrivedEventHandler;
                 SocketConfigurator.SetBufferSize(client.Socket, BufferSize);
@@ -99,11 +111,20 @@ namespace Mtf.Network
             receiveBuffer?.Dispose();
             receiveBuffer = new MemoryStream(BufferSize);
             processedPosition = 0;
+            pngEndSearchPosition = 0;
         }
 
         private void ClientDataArrivedEventHandler(object sender, DataArrivedEventArgs e)
         {
-            if (e.Data == null || e.Data.Length == 0)
+            ProcessReceivedBytes(e.Data);
+        }
+
+        /// <summary>
+        /// Appends what the connection delivered and raises <see cref="FrameArrived"/> for every frame completed by it.
+        /// </summary>
+        internal void ProcessReceivedBytes(byte[] data)
+        {
+            if (data == null || data.Length == 0)
             {
                 return;
             }
@@ -111,8 +132,8 @@ namespace Mtf.Network
             try
             {
                 var originalPosition = receiveBuffer.Position;
-                receiveBuffer.Seek(0, SeekOrigin.End);
-                receiveBuffer.Write(e.Data, 0, e.Data.Length);
+                _ = receiveBuffer.Seek(0, SeekOrigin.End);
+                receiveBuffer.Write(data, 0, data.Length);
                 receiveBuffer.Position = originalPosition;
 
                 ProcessBuffer();
@@ -136,6 +157,9 @@ namespace Mtf.Network
                 {
                     break;
                 }
+
+                // What came before the frame (e.g. a text message of the server) is not needed any more.
+                processedPosition = start;
 
                 long frameEnd;
                 if (kind == FrameKind.WebP)
@@ -161,81 +185,81 @@ namespace Mtf.Network
                 }
                 else
                 {
-                    var end = FindSequence(buffer, bufferLength, start + PngSignature.Length, PngEndMarker);
+                    var searchFrom = Math.Max(start + PngSignature.Length, pngEndSearchPosition);
+                    var end = FindSequence(buffer, bufferLength, searchFrom, PngEndMarker);
                     if (end == -1)
                     {
+                        if (bufferLength - start > MaxFrameLength)
+                        {
+                            OnErrorOccurred(new InvalidDataException($"The PNG frame at position {start} has no end within {MaxFrameLength} bytes."));
+                            processedPosition = start + PngSignature.Length;
+                            pngEndSearchPosition = 0;
+                            continue;
+                        }
+
+                        // The end marker may begin in the last bytes and go on in the next read.
+                        pngEndSearchPosition = Math.Max(searchFrom, bufferLength - PngEndMarker.Length + 1);
                         break;
                     }
 
+                    pngEndSearchPosition = 0;
                     frameEnd = end + PngEndMarker.Length;
                 }
 
                 var length = frameEnd - start;
-                if (length <= 0 || frameEnd > bufferLength)
-                {
-                    OnErrorOccurred(new InvalidDataException($"Invalid frame length at position {start}."));
-                    processedPosition = frameEnd;
-                    continue;
-                }
-
                 var frameData = new byte[length];
                 Buffer.BlockCopy(buffer, (int)start, frameData, 0, (int)length);
-                OnFrameArrived(frameData);
-
                 processedPosition = frameEnd;
+                OnFrameArrived(frameData);
             }
 
             CompactBuffer(processedPosition);
         }
 
         /// <summary>
-        /// Finds the earliest PNG or RIFF/WEBP signature at or after <paramref name="offset"/>.
+        /// Finds the earliest PNG or RIFF/WEBP signature at or after <paramref name="offset"/>, in one pass over the buffer.
         /// A "RIFF" whose form type is not yet in the buffer is reported as a (possible) WebP start so the caller waits for more data.
         /// </summary>
         private static long FindFrameStart(byte[] buffer, long length, long offset, out FrameKind kind)
         {
+            for (var i = offset; i < length; i++)
+            {
+                var b = buffer[i];
+                if (b == PngSignature[0])
+                {
+                    if (Matches(buffer, length, i, PngSignature))
+                    {
+                        kind = FrameKind.Png;
+                        return i;
+                    }
+                }
+                else if (b == RiffSignature[0] && Matches(buffer, length, i, RiffSignature)
+                    && (i + FrameDecoder.WebPHeaderSize > length || FrameDecoder.IsWebP(buffer, (int)i, FrameDecoder.WebPHeaderSize)))
+                {
+                    kind = FrameKind.WebP;
+                    return i;
+                }
+            }
+
             kind = FrameKind.None;
-            var pngStart = FindSequence(buffer, length, offset, PngSignature);
-            var webPStart = FindWebPStart(buffer, length, offset);
-
-            if (pngStart == -1 && webPStart == -1)
-            {
-                return -1;
-            }
-
-            if (webPStart == -1 || (pngStart != -1 && pngStart < webPStart))
-            {
-                kind = FrameKind.Png;
-                return pngStart;
-            }
-
-            kind = FrameKind.WebP;
-            return webPStart;
+            return -1;
         }
 
-        private static long FindWebPStart(byte[] buffer, long length, long offset)
+        private static bool Matches(byte[] buffer, long length, long offset, byte[] pattern)
         {
-            var position = offset;
-            while (true)
+            if (offset + pattern.Length > length)
             {
-                var riff = FindSequence(buffer, length, position, RiffSignature);
-                if (riff == -1)
-                {
-                    return -1;
-                }
-
-                if (riff + FrameDecoder.WebPHeaderSize > length)
-                {
-                    return riff; // cannot tell yet; caller waits for the rest of the header
-                }
-
-                if (FrameDecoder.IsWebP(buffer, riff, FrameDecoder.WebPHeaderSize))
-                {
-                    return riff;
-                }
-
-                position = riff + 1;
+                return false;
             }
+
+            for (var j = 0; j < pattern.Length; j++)
+            {
+                if (buffer[offset + j] != pattern[j])
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private void CompactBuffer(long bytesToRemove)
@@ -257,6 +281,7 @@ namespace Mtf.Network
             receiveBuffer.SetLength(remainingLength);
             receiveBuffer.Position = remainingLength;
             processedPosition = 0;
+            pngEndSearchPosition = Math.Max(0, pngEndSearchPosition - bytesToRemove);
         }
 
         private static int FindSequence(byte[] buffer, long length, long offset, byte[] pattern)

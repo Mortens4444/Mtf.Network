@@ -3,7 +3,6 @@ using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
-using System.Runtime.InteropServices;
 
 namespace Mtf.Network.Services
 {
@@ -105,42 +104,37 @@ namespace Mtf.Network.Services
                     throw new ArgumentException("The WebP frame could not be decoded.", nameof(buffer));
                 }
 
+                // GDI+'s premultiplied 32 bpp layout is Skia's BGRA premultiplied one: decode straight into the bitmap.
                 var info = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Bgra8888, SKAlphaType.Premul);
-                using (var skBitmap = new SKBitmap(info))
+                Bitmap bitmap = null;
+                try
                 {
-                    var result = codec.GetPixels(info, skBitmap.GetPixels());
+                    bitmap = new Bitmap(info.Width, info.Height, PixelFormat.Format32bppPArgb);
+                    SKCodecResult result;
+                    var bits = bitmap.LockBits(new Rectangle(0, 0, info.Width, info.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+                    try
+                    {
+                        result = codec.GetPixels(info, bits.Scan0, bits.Stride, SKCodecOptions.Default);
+                    }
+                    finally
+                    {
+                        bitmap.UnlockBits(bits);
+                    }
+
                     if (result != SKCodecResult.Success && result != SKCodecResult.IncompleteInput)
                     {
                         throw new ArgumentException($"The WebP frame could not be decoded: {result}.", nameof(buffer));
                     }
 
-                    return ToBitmap(skBitmap);
+                    var decoded = bitmap;
+                    bitmap = null;
+                    return decoded;
                 }
-            }
-        }
-
-        private static Bitmap ToBitmap(SKBitmap skBitmap)
-        {
-            var bitmap = new Bitmap(skBitmap.Width, skBitmap.Height, PixelFormat.Format32bppPArgb);
-            var bits = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.WriteOnly, bitmap.PixelFormat);
-            try
-            {
-                var source = skBitmap.GetPixels();
-                var rowBytes = skBitmap.RowBytes;
-                var width = skBitmap.Width * 4;
-                var row = new byte[width];
-                for (var y = 0; y < skBitmap.Height; y++)
+                finally
                 {
-                    Marshal.Copy(IntPtr.Add(source, y * rowBytes), row, 0, width);
-                    Marshal.Copy(row, 0, IntPtr.Add(bits.Scan0, y * bits.Stride), width);
+                    bitmap?.Dispose();
                 }
             }
-            finally
-            {
-                bitmap.UnlockBits(bits);
-            }
-
-            return bitmap;
         }
     }
 }

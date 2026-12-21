@@ -402,6 +402,15 @@ namespace Mtf.Network
             clientEncryptionHandlers.Clear();
         }
 
+        /// <summary>
+        /// Forgets the client and closes its connection.
+        /// </summary>
+        internal void DisconnectClient(Socket clientSocket)
+        {
+            _ = RemoveClient(clientSocket);
+            clientSocket.CloseSocket();
+        }
+
         private string RemoveClient(Socket clientSocket)
         {
             if (fileReceivers.TryRemove(clientSocket, out var fileReceiver))

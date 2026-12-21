@@ -175,6 +175,63 @@ namespace Mtf.Network.UnitTest
             }
         }
 
+        /// <summary>
+        /// Feeds the bytes straight into the frame parser, <paramref name="pieceSize"/> bytes at a time, and returns the
+        /// sizes of the frames that arrived.
+        /// </summary>
+        private static List<Size> Parse(byte[] stream, int pieceSize, List<Exception> errors, int maxFrameLength = 64 * 1024 * 1024)
+        {
+            var frames = new List<Size>();
+            using (var client = new VideoCaptureClient("127.0.0.1", 1) { MaxFrameLength = maxFrameLength })
+            {
+                client.FrameArrived += (s, e) =>
+                {
+                    frames.Add(e.Frame.Size);
+                    e.Frame.Dispose();
+                };
+                client.ErrorOccurred += (s, e) => errors.Add(e.Exception);
+                for (var offset = 0; offset < stream.Length; offset += pieceSize)
+                {
+                    client.ProcessReceivedBytes(Slice(stream, offset, Math.Min(pieceSize, stream.Length - offset)));
+                }
+            }
+            return frames;
+        }
+
+        [TestCase(1)]
+        [TestCase(3)]
+        [TestCase(7)]
+        [TestCase(1000)]
+        public void FramesFedInSmallPieces_AreEachDecodedOnce(int pieceSize)
+        {
+            var stream = Encoding.ASCII.GetBytes("ImageSourceFailure|screen\r\n")
+                .Concat(TestImages.Png(24, 16))
+                .Concat(TestImages.WebP(40, 30))
+                .Concat(Encoding.ASCII.GetBytes("\r\n"))
+                .Concat(TestImages.Png(10, 12, seed: 3))
+                .ToArray();
+            var errors = new List<Exception>();
+
+            var frames = Parse(stream, pieceSize, errors);
+
+            Assert.That(frames, Is.EqualTo(new[] { new Size(24, 16), new Size(40, 30), new Size(10, 12) }));
+            Assert.That(errors, Is.Empty);
+        }
+
+        [Test]
+        public void PngWithoutEnd_IsReportedAndSkippedAfterMaxFrameLength()
+        {
+            var unterminated = TestImages.Png(24, 16);
+            unterminated = Slice(unterminated, 0, unterminated.Length - 8).Concat(new byte[4096]).ToArray();
+            var stream = unterminated.Concat(TestImages.WebP(40, 30)).ToArray();
+            var errors = new List<Exception>();
+
+            var frames = Parse(stream, 512, errors, maxFrameLength: 2048);
+
+            Assert.That(errors, Has.Count.EqualTo(1));
+            Assert.That(frames, Is.EqualTo(new[] { new Size(40, 30) }));
+        }
+
         [Test]
         public void Riff_ThatIsNotWebP_IsIgnored()
         {

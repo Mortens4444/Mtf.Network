@@ -4,6 +4,7 @@ using Mtf.Network.UnitTest.TestHelpers;
 using NUnit.Framework;
 using System;
 using System.IO;
+using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
@@ -273,6 +274,98 @@ namespace Mtf.Network.UnitTest
                     client.Dispose();
                     server.Stop();
                 }
+            }
+        }
+
+        [Test]
+        public void FrameLargerThanTheSendBuffer_ArrivesInOnePiece()
+        {
+            // Frames used to be cut at the size of the send buffer with a line break after every piece, which broke
+            // every frame larger than that.
+            var frame = new byte[Constants.ImageBufferSize + 200 * 1024];
+            new Random(5).NextBytes(frame);
+            using (var server = new ImageCaptureServer(new FixedImageSource(frame), "id") { Compress = false, FPS = 5 })
+            using (var cts = new CancellationTokenSource())
+            {
+                var tcpServer = server.StartVideoCaptureServer(cts);
+                try
+                {
+                    var received = ReceiveAtLeast(tcpServer.ListenerPortOfServer, frame.Length);
+
+                    AssertStartsWith(received, frame);
+                }
+                finally
+                {
+                    server.Stop();
+                }
+            }
+        }
+
+        [Test]
+        public void ClientThatDoesNotRead_DoesNotHoldUpTheOthers()
+        {
+            const int fps = 20;
+            var frame = new byte[1024 * 1024];
+            new Random(6).NextBytes(frame);
+            var source = new CountingFrameSource(frame);
+            using (var server = new ImageCaptureServer(source, "id") { Compress = false, FPS = fps })
+            using (var cts = new CancellationTokenSource())
+            {
+                var tcpServer = server.StartVideoCaptureServer(cts);
+                try
+                {
+                    using (var stuck = new TcpClient())
+                    using (var reader = new TcpClient())
+                    {
+                        stuck.ReceiveBufferSize = 8 * 1024;
+                        stuck.Connect("127.0.0.1", tcpServer.ListenerPortOfServer);
+                        reader.Connect("127.0.0.1", tcpServer.ListenerPortOfServer);
+                        Assert.That(SpinWait.SpinUntil(() => tcpServer.ConnectedClients.Count == 2, 5000), Is.True);
+
+                        // The stuck client's buffers are full after the first frame; then the reader must still get the
+                        // frames at the full rate.
+                        reader.ReceiveTimeout = 5000;
+                        var stream = reader.GetStream();
+                        var buffer = new byte[64 * 1024];
+                        var capturesBefore = source.Captures;
+                        long received = 0;
+                        var clock = System.Diagnostics.Stopwatch.StartNew();
+                        while (clock.ElapsedMilliseconds < 2000)
+                        {
+                            var read = stream.Read(buffer, 0, buffer.Length);
+                            Assert.That(read, Is.GreaterThan(0));
+                            received += read;
+                        }
+                        var captures = source.Captures - capturesBefore;
+
+                        Assert.That(captures, Is.GreaterThanOrEqualTo(2 * fps * 7 / 10), "The capture was held up.");
+                        Assert.That(received, Is.GreaterThanOrEqualTo((long)frame.Length * 2 * fps * 6 / 10), "The reader did not get the frames.");
+                        Assert.That(tcpServer.ConnectedClients.Keys.Sum(s => server.GetSkippedFrames(s)), Is.GreaterThan(0), "The stuck client's frames were not skipped.");
+                    }
+                }
+                finally
+                {
+                    server.Stop();
+                }
+            }
+        }
+
+        private sealed class CountingFrameSource : IImageSource
+        {
+            private readonly byte[] frame;
+            private int captures;
+
+            public CountingFrameSource(byte[] frame)
+            {
+                this.frame = frame;
+            }
+
+            public int Captures => Volatile.Read(ref captures);
+
+            public Task<byte[]> CaptureAsync(CancellationToken token)
+            {
+                _ = Interlocked.Increment(ref captures);
+                return Task.FromResult(frame);
             }
         }
 

@@ -3,7 +3,9 @@ using Mtf.Network.EventArg;
 using Mtf.Network.Interfaces;
 using Mtf.Network.Services;
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -25,6 +27,11 @@ namespace Mtf.Network
         private readonly ProtocolType protocolType;
         private readonly ushort listenerPort;
         private readonly ICipher[] ciphers;
+
+        /// <summary>
+        /// One sender per connected client: see <see cref="FrameFeed"/>.
+        /// </summary>
+        private readonly ConcurrentDictionary<Socket, FrameFeed> feeds = new ConcurrentDictionary<Socket, FrameFeed>();
 
         public event EventHandler<ExceptionEventArgs> ErrorOccurred;
 
@@ -106,7 +113,7 @@ namespace Mtf.Network
                     catch (Exception ex)
                     {
                         retryCount++;
-                        Server.SendMessageToAllClients($"ImageSourceCreationFailure|{identifier}|{ex}", true);
+                        BroadcastMessage($"ImageSourceCreationFailure|{identifier}|{ex}");
 
                         if (retryCount < MaxRetryCount)
                         {
@@ -121,7 +128,7 @@ namespace Mtf.Network
                         }
                         else
                         {
-                            Server.SendMessageToAllClients($"ImageSourceCreationFailure|{identifier}|Max retry attempts reached", true);
+                            BroadcastMessage($"ImageSourceCreationFailure|{identifier}|Max retry attempts reached");
                         }
                     }
                 }
@@ -133,8 +140,18 @@ namespace Mtf.Network
         public void Stop()
         {
             CancelCapture();
+            StopFeeds();
             Server?.Stop();
             Server?.Dispose();
+        }
+
+        /// <summary>
+        /// Frames that a client did not get because a newer frame replaced them while it was still receiving an older one:
+        /// a growing number means the connection (or the client) is slower than <see cref="FPS"/>.
+        /// </summary>
+        public long GetSkippedFrames(Socket clientSocket)
+        {
+            return clientSocket != null && feeds.TryGetValue(clientSocket, out var feed) ? feed.SkippedFrames : 0;
         }
 
         /// <summary>
@@ -162,11 +179,11 @@ namespace Mtf.Network
                 var imageBytes = await imageSource.CaptureAsync(token).ConfigureAwait(false);
                 if (imageBytes != null)
                 {
-                    Server.SendBytesInChunksToAllClients(PrepareFrame(imageBytes));
+                    BroadcastFrame(PrepareFrame(imageBytes));
                 }
                 else
                 {
-                    Server.SendMessageToAllClients($"ImageSourceFailure|{identifier}", true);
+                    BroadcastMessage($"ImageSourceFailure|{identifier}");
                 }
 
                 var fps = FPS;
@@ -187,6 +204,109 @@ namespace Mtf.Network
                 {
                     // The source is slower than the frame rate: go on from now instead of sending a burst to catch up.
                     nextFrameAt = clock.Elapsed;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Hands the frame to the sender of every connected client. Each frame goes out in one piece: nothing is put
+        /// between its bytes, and the frames of slow clients are skipped instead of holding up the capture.
+        /// </summary>
+        private void BroadcastFrame(byte[] frame)
+        {
+            foreach (var feed in GetFeeds())
+            {
+                feed.PostFrame(frame);
+            }
+        }
+
+        private void BroadcastMessage(string message)
+        {
+            var server = Server;
+            if (server == null)
+            {
+                return;
+            }
+
+            var data = server.Encoding.GetBytes(message + Environment.NewLine);
+            foreach (var feed in GetFeeds())
+            {
+                feed.PostMessage(data);
+            }
+        }
+
+        /// <summary>
+        /// Returns the senders of the connected clients: starts one for each new client and stops those of the clients
+        /// that are gone.
+        /// </summary>
+        private FrameFeed[] GetFeeds()
+        {
+            var server = Server;
+            if (server == null)
+            {
+                return Array.Empty<FrameFeed>();
+            }
+
+            var clients = server.ConnectedClients;
+            foreach (var feed in feeds.Values)
+            {
+                if (!clients.ContainsKey(feed.Socket) && feeds.TryRemove(feed.Socket, out _))
+                {
+                    feed.Stop();
+                }
+            }
+
+            // Only the capture loop adds senders, so a client never gets two.
+            foreach (var clientSocket in clients.Keys)
+            {
+                if (!feeds.ContainsKey(clientSocket))
+                {
+                    var feed = new FrameFeed(clientSocket, (socket, data) => server.Send(socket, data), (f, ex) => FeedFailed(server, f, ex));
+                    ConfigureClientSocket(clientSocket);
+                    feeds[clientSocket] = feed;
+                    feed.Start();
+                }
+            }
+
+            return feeds.Values.ToArray();
+        }
+
+        /// <summary>
+        /// Frames are large writes, so Nagle's algorithm only holds back the last, partial packet of each one until the
+        /// client acknowledges the previous ones, which (with delayed acknowledgements) can take up to 200 ms.
+        /// </summary>
+        private static void ConfigureClientSocket(Socket clientSocket)
+        {
+            try
+            {
+                clientSocket.NoDelay = true;
+            }
+            catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException)
+            {
+                // The client is gone already; its sender finds that out on its first send.
+            }
+        }
+
+        private void FeedFailed(Server server, FrameFeed feed, Exception exception)
+        {
+            // Disconnect first: the capture loop starts a new sender for a client that is still connected and has none.
+            server.DisconnectClient(feed.Socket);
+            _ = feeds.TryRemove(feed.Socket, out _);
+
+            // A client that disconnected is not an error; anything else (e.g. a cipher that failed) is.
+            if (exception != null && !(exception is SocketException || exception is ObjectDisposedException || exception is System.IO.IOException))
+            {
+                OnErrorOccurred(exception);
+            }
+        }
+
+        private void StopFeeds()
+        {
+            foreach (var socket in feeds.Keys.ToList())
+            {
+                if (feeds.TryRemove(socket, out var feed))
+                {
+                    feed.Stop();
                 }
             }
         }
@@ -231,6 +351,7 @@ namespace Mtf.Network
                 if (disposing)
                 {
                     CancelCapture();
+                    StopFeeds();
                     cancellationTokenSource?.Dispose();
                     Server?.Dispose();
                 }
