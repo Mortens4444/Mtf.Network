@@ -1,6 +1,7 @@
 using Mtf.Cryptography.AsymmetricCiphers;
 using Mtf.Cryptography.Interfaces;
 using Mtf.Cryptography.KeyGenerators;
+using Mtf.Cryptography.KeyLoaders;
 using Mtf.Cryptography.SymmetricCiphers;
 using Mtf.MessageBoxes;
 using Mtf.Network.Enums;
@@ -11,6 +12,7 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -30,6 +32,9 @@ namespace Mtf.Network.Test
         private VncClient vncClient;
 
         private static readonly string ReceivedFilesRoot = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ReceivedFiles");
+
+        private const string FileSigningKeyPath = "file_signing_key.xml";
+        private const string FileSigningPublicKeyPath = "file_signing_public_key.xml";
 
         public MainForm()
         {
@@ -52,7 +57,8 @@ namespace Mtf.Network.Test
                     var ciphers = chkUseEncrypt.Checked ? new ICipher[] { new CaesarCipher(1), new RsaCipher("key.xml", true) } : Array.Empty<ICipher>();
                     server = new Server(listenerPort: (ushort)nudServerListeningPort.Value, ciphers: ciphers)
                     {
-                        ReceivedFilesDirectory = Path.Combine(ReceivedFilesRoot, "Server")
+                        ReceivedFilesDirectory = Path.Combine(ReceivedFilesRoot, "Server"),
+                        TrustedFileSigners = GetTrustedFileSigners()
                     };
                     server.ErrorOccurred += Server_ErrorOccurred;
                     server.DataArrived += DataArrivedEventHandler;
@@ -219,6 +225,7 @@ namespace Mtf.Network.Test
                 if (files != null)
                 {
                     var connectedClient = GetConnectedClient();
+                    connectedClient.FileSigningKey = GetFileSigningKey(chkClientSignFiles);
                     await SendFilesAsync(btnSendFilesToServer, () => connectedClient.SendFiles(files));
                 }
             }
@@ -236,12 +243,61 @@ namespace Mtf.Network.Test
                 if (files != null)
                 {
                     var connectedClient = GetConnectedClient2();
+                    connectedClient.FileSigningKey = GetFileSigningKey(chkClientSignFiles2);
                     await SendFilesAsync(btnSendFilesToServer2, () => connectedClient.SendFiles(files));
                 }
             }
             catch (Exception ex)
             {
                 ErrorBox.Show(ex);
+            }
+        }
+
+        private void ChkRequireSignedFiles_CheckedChanged(object sender, EventArgs e)
+        {
+            try
+            {
+                if (server != null)
+                {
+                    server.TrustedFileSigners = GetTrustedFileSigners();
+                }
+            }
+            catch (Exception ex)
+            {
+                ErrorBox.Show(ex);
+            }
+        }
+
+        /// <summary>
+        /// The server trusts the public part of the signing key the clients sign with when "Sign files" is checked.
+        /// </summary>
+        private RSAParameters[] GetTrustedFileSigners()
+        {
+            if (!chkRequireSignedFiles.Checked)
+            {
+                return null;
+            }
+
+            EnsureFileSigningKey();
+            return new[] { RsaKeyLoader.LoadRsaParametersFromXml(FileSigningPublicKeyPath, false) };
+        }
+
+        private static RSAParameters? GetFileSigningKey(CheckBox signFiles)
+        {
+            if (!signFiles.Checked)
+            {
+                return null;
+            }
+
+            EnsureFileSigningKey();
+            return RsaKeyLoader.LoadRsaParametersFromXml(FileSigningKeyPath, true);
+        }
+
+        private static void EnsureFileSigningKey()
+        {
+            if (!File.Exists(FileSigningKeyPath) || !File.Exists(FileSigningPublicKeyPath))
+            {
+                RsaKeyGenerator.GenerateKeyFiles(FileSigningKeyPath, FileSigningPublicKeyPath, 2048, true);
             }
         }
 

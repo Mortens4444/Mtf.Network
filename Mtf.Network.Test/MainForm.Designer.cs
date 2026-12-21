@@ -93,6 +93,7 @@ namespace Mtf.Network.Test
             tabPage1 = new TabPage();
             panel1 = new Panel();
             chkUseEncrypt = new CheckBox();
+            chkRequireSignedFiles = new CheckBox();
             lblServer = new Label();
             btnSendToClient = new Button();
             btnSendFilesToClients = new Button();
@@ -108,6 +109,8 @@ namespace Mtf.Network.Test
             panel2 = new Panel();
             chkClientUseEnrypt2 = new CheckBox();
             chkClientUseEnrypt = new CheckBox();
+            chkClientSignFiles = new CheckBox();
+            chkClientSignFiles2 = new CheckBox();
             btnSendToServer2 = new Button();
             btnSendFilesToServer2 = new Button();
             label24 = new Label();
@@ -274,6 +277,7 @@ namespace Mtf.Network.Test
             // 
             panel1.BackColor = Color.Gray;
             panel1.Controls.Add(chkUseEncrypt);
+            panel1.Controls.Add(chkRequireSignedFiles);
             panel1.Controls.Add(lblServer);
             panel1.Controls.Add(btnSendToClient);
             panel1.Controls.Add(btnSendFilesToClients);
@@ -300,6 +304,17 @@ namespace Mtf.Network.Test
             chkUseEncrypt.TabIndex = 10;
             chkUseEncrypt.Text = "Use encrypt";
             chkUseEncrypt.UseVisualStyleBackColor = true;
+            // 
+            // chkRequireSignedFiles
+            // 
+            chkRequireSignedFiles.AutoSize = true;
+            chkRequireSignedFiles.Location = new Point(97, 12);
+            chkRequireSignedFiles.Name = "chkRequireSignedFiles";
+            chkRequireSignedFiles.Size = new Size(133, 19);
+            chkRequireSignedFiles.TabIndex = 12;
+            chkRequireSignedFiles.Text = "Require signed files";
+            chkRequireSignedFiles.UseVisualStyleBackColor = true;
+            chkRequireSignedFiles.CheckedChanged += ChkRequireSignedFiles_CheckedChanged;
             // 
             // lblServer
             // 
@@ -427,6 +442,8 @@ namespace Mtf.Network.Test
             panel2.BackColor = Color.Gray;
             panel2.Controls.Add(chkClientUseEnrypt2);
             panel2.Controls.Add(chkClientUseEnrypt);
+            panel2.Controls.Add(chkClientSignFiles);
+            panel2.Controls.Add(chkClientSignFiles2);
             panel2.Controls.Add(btnSendToServer2);
             panel2.Controls.Add(btnSendFilesToServer2);
             panel2.Controls.Add(label24);
@@ -472,6 +489,26 @@ namespace Mtf.Network.Test
             chkClientUseEnrypt.TabIndex = 18;
             chkClientUseEnrypt.Text = "Client use enrypt";
             chkClientUseEnrypt.UseVisualStyleBackColor = true;
+            // 
+            // chkClientSignFiles
+            // 
+            chkClientSignFiles.AutoSize = true;
+            chkClientSignFiles.Location = new Point(197, 52);
+            chkClientSignFiles.Name = "chkClientSignFiles";
+            chkClientSignFiles.Size = new Size(75, 19);
+            chkClientSignFiles.TabIndex = 22;
+            chkClientSignFiles.Text = "Sign files";
+            chkClientSignFiles.UseVisualStyleBackColor = true;
+            // 
+            // chkClientSignFiles2
+            // 
+            chkClientSignFiles2.AutoSize = true;
+            chkClientSignFiles2.Location = new Point(584, 50);
+            chkClientSignFiles2.Name = "chkClientSignFiles2";
+            chkClientSignFiles2.Size = new Size(75, 19);
+            chkClientSignFiles2.TabIndex = 23;
+            chkClientSignFiles2.Text = "Sign files";
+            chkClientSignFiles2.UseVisualStyleBackColor = true;
             // 
             // btnSendToServer2
             // 
@@ -1717,7 +1754,10 @@ namespace Mtf.Network.Test
         private TextBox tbVncClientIpAddress;
         private Controls.MtfPictureBox pbVncImages;
         private CheckBox chkUseEncrypt;
+        private CheckBox chkRequireSignedFiles;
         private CheckBox chkClientUseEnrypt;
+        private CheckBox chkClientSignFiles;
+        private CheckBox chkClientSignFiles2;
         private CheckBox chkClientUseEnrypt2;
         private Button btnStartAppWithPsExec;
         private RichTextBox rtbOutput;
