@@ -22,7 +22,7 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <Version>2.0.23</Version>
+    <Version>2.0.24</Version>
     <AssemblyVersion>$(Version)</AssemblyVersion>
     <FileVersion>$(Version)</FileVersion>
     <InformationalVersion>$(Version)</InformationalVersion>
@@ -63,7 +63,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.402" PrivateAssets="All" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.13" />
-    <PackageReference Include="Mtf.Cryptography" Version="2.0.7" />
+    <PackageReference Include="Mtf.Cryptography" Version="3.0.0" />
     <PackageReference Include="Mtf.Extensions" Version="1.0.34" />
     <PackageReference Include="Mtf.Network.Interfaces" Version="2.0.22" />
     <PackageReference Include="SkiaSharp" Version="4.152.1" />

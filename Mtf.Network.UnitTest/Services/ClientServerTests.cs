@@ -30,6 +30,7 @@ namespace Mtf.Network.UnitTest.Services
                 if (!File.Exists(privateKey))
                 {
                     var publicKey = "public_" + privateKey;
+                    File.Delete(publicKey);
                     RsaKeyGenerator.GenerateKeyFiles(privateKey, publicKey);
                 }
             }
@@ -132,7 +133,8 @@ namespace Mtf.Network.UnitTest.Services
         {
             if (!File.Exists("key.xml"))
             {
-                RsaKeyGenerator.GenerateKeyFiles("key.xml", "public_key.xml", 2048, true);
+                File.Delete("public_key.xml");
+                RsaKeyGenerator.GenerateKeyFiles("key.xml", "public_key.xml", 2048);
             }
             var ciphers = new ICipher[] { new CaesarCipher(1), new RsaCipher("key.xml", true, true) };
             var serverReceived = new TaskCompletionSource<bool>();

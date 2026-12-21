@@ -126,7 +126,7 @@ namespace Mtf.Network.UnitTest
         [Test]
         public void MaxEncryptBlockSize_LeavesRoomForThePaddingOfACipherBeforeRsa()
         {
-            using (var aes = new AesCipher(new byte[32], new byte[16]))
+            using (var aes = new AesCipher(new byte[32]))
             using (var rsa = new RsaCipher(CreateKey()))
             {
                 var handler = new MultiCipherEncryptionHandler(new ICipher[] { aes, rsa });

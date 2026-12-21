@@ -271,9 +271,7 @@ namespace Mtf.Network.UnitTest
         {
             var rsaKey = CreateKey();
             var aesKey = new byte[32];
-            var aesIv = new byte[16];
             new Random(1).NextBytes(aesKey);
-            new Random(2).NextBytes(aesIv);
             var directory = Path.Combine(Path.GetTempPath(), "Mtf.Network.RobustnessTests", Guid.NewGuid().ToString("N"));
             var source = Path.Combine(directory, "source.bin");
             Directory.CreateDirectory(directory);
@@ -282,8 +280,8 @@ namespace Mtf.Network.UnitTest
             File.WriteAllBytes(source, content);
             try
             {
-                using (var serverAes = new AesCipher(aesKey, aesIv))
-                using (var clientAes = new AesCipher(aesKey, aesIv))
+                using (var serverAes = new AesCipher(aesKey))
+                using (var clientAes = new AesCipher(aesKey))
                 using (var server = new Server(ipAddress: IPAddress.Loopback, ciphers: new Mtf.Cryptography.Interfaces.ICipher[] { serverAes, new RsaCipher(rsaKey) })
                 {
                     ReceivedFilesDirectory = Path.Combine(directory, "received")

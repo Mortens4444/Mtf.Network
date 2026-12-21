@@ -182,7 +182,7 @@ Signatures protect the files against being forged, changed or replayed by a man 
 
 ```csharp
 // Once, on the developer's machine: the private key stays there, the public key goes to the server.
-RsaKeyGenerator.GenerateKeyFiles("signing_key.xml", "signing_public_key.xml", 2048, true);
+RsaKeyGenerator.GenerateKeyFiles("signing_key.xml", "signing_public_key.xml", 2048);
 
 var server = new Server(listenerPort: 8080)
 {

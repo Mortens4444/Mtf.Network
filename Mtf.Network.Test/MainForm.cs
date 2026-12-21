@@ -57,7 +57,7 @@ namespace Mtf.Network.Test
                 {
                     if (!File.Exists("key.xml"))
                     {
-                        RsaKeyGenerator.GenerateKeyFiles("key.xml", "public_key.xml", 2048, true);
+                        GenerateKeyFiles("key.xml", "public_key.xml");
                     }
                     var ciphers = chkUseEncrypt.Checked ? new ICipher[] { new CaesarCipher(1), new RsaCipher("key.xml", true) } : Array.Empty<ICipher>();
                     server = new Server(listenerPort: (ushort)nudServerListeningPort.Value, ciphers: ciphers)
@@ -305,8 +305,19 @@ namespace Mtf.Network.Test
         {
             if (!File.Exists(FileSigningKeyPath) || !File.Exists(FileSigningPublicKeyPath))
             {
-                RsaKeyGenerator.GenerateKeyFiles(FileSigningKeyPath, FileSigningPublicKeyPath, 2048, true);
+                GenerateKeyFiles(FileSigningKeyPath, FileSigningPublicKeyPath);
             }
+        }
+
+        /// <summary>
+        /// Writes a new key pair: the private key file and a public key file without private parameters.
+        /// A leftover file of an earlier pair is deleted first, because the generator never overwrites files.
+        /// </summary>
+        private static void GenerateKeyFiles(string privateKeyPath, string publicKeyPath)
+        {
+            File.Delete(privateKeyPath);
+            File.Delete(publicKeyPath);
+            RsaKeyGenerator.GenerateKeyFiles(privateKeyPath, publicKeyPath, 2048);
         }
 
         /// <summary>
