@@ -19,6 +19,8 @@ namespace Mtf.Network
 
         private Task receiverTask;
 
+        private FileTransferReceiver currentFileReceiver;
+
         /// <summary>
         /// State of one connection's key exchange. Every Connect() gets its own, so a receiver left over from an
         /// earlier connection can never end or feed the key exchange of a newer one.
@@ -78,6 +80,7 @@ namespace Mtf.Network
 
                 var socket = Socket;
                 var fileReceiver = new FileTransferReceiver(this, socket);
+                currentFileReceiver = fileReceiver;
                 var cancellationToken = CancellationTokenSource.Token;
                 receiverTask = Task.Run(() => Receiver(socket, keyExchange, fileReceiver, cancellationToken), cancellationToken);
 
@@ -89,6 +92,11 @@ namespace Mtf.Network
                     WaitForPeerKey(keyExchange);
                 }
             }
+        }
+
+        internal override FileTransferReceiver GetFileReceiver(Socket socket)
+        {
+            return socket != null && socket == Socket ? currentFileReceiver : null;
         }
 
         private void WaitForPeerKey(PeerKeyExchange keyExchange)

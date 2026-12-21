@@ -156,6 +156,36 @@ client.SendFiles(@"C:\Docs\a.pdf", @"C:\Docs\b.png");
 server.SendFilesToAllClients(@"C:\Shared\update.zip");
 ```
 
+#### Signed Files
+
+The receiver can require every file to be signed by a sender it trusts. This is what a server reachable from the internet needs before it acts on the files it receives.
+
+- **`FileSigningKey`** (sender): an RSA key with its private part. `SendFiles` signs each file with it (RSA, SHA-256).
+- **`TrustedFileSigners`** (receiver): the public keys of the trusted senders. When there is at least one, the receiver rejects unsigned files, files signed with another key and changed files, reporting them through `ErrorOccurred` with a `SecurityException`.
+- **Replay protection:** before signing, the sender asks the receiver for a random challenge that is valid only for this transfer on this connection. A recorded transfer sent again (on the same or a new connection) is rejected, and so is any file of a transfer sent a second time.
+- **Rejected before written:** the start of a file is checked before anything is written. The content is written to a `.part` file and gets its own name only when its signature has been checked at the end.
+- Signing waits for the receiver's answer, so do not call `SendFiles` with a signing key from a `DataArrived` or `FileReceived` handler of the same connection (it throws `InvalidOperationException`). A receiver that does not receive files does not answer: `SendFiles` throws `TimeoutException` after 10 seconds.
+
+Signatures protect the files against being forged, changed or replayed by a man in the middle, but not against being read: the key exchange of the ciphers does not authenticate the peer, so an active man in the middle can read what is sent. Do not send secrets this way over an untrusted network.
+
+```csharp
+// Once, on the developer's machine: the private key stays there, the public key goes to the server.
+RsaKeyGenerator.GenerateKeyFiles("signing_key.xml", "signing_public_key.xml", 2048, true);
+
+var server = new Server(listenerPort: 8080)
+{
+    ReceivedFilesDirectory = @"C:\Received",
+    TrustedFileSigners = new[] { RsaKeyLoader.LoadRsaParametersFromXml("signing_public_key.xml", false) }
+};
+
+var client = new Client("server.example.com", 8080)
+{
+    FileSigningKey = RsaKeyLoader.LoadRsaParametersFromXml("signing_key.xml", true)
+};
+client.Connect();
+client.SendFiles(@"C:\App\app.py");
+```
+
 ## Class: PipeServer
 
 The `PipeServer` class is responsible for handling server-side functionality for named pipes. It accepts connections, listens for messages, and sends data asynchronously to connected clients.

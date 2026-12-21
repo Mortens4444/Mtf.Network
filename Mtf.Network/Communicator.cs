@@ -6,11 +6,14 @@ using Mtf.Network.EventArg;
 using Mtf.Network.Interfaces;
 using Mtf.Network.Services;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Mtf.Network
@@ -44,7 +47,23 @@ namespace Mtf.Network
         /// </summary>
         public string ReceivedFilesDirectory { get; set; }
 
+        /// <summary>
+        /// The RSA key (with its private part) SendFiles signs the files with. The peer accepts them only if this key's
+        /// public part is in its <see cref="TrustedFileSigners"/>. Null: files are sent unsigned.
+        /// </summary>
+        public RSAParameters? FileSigningKey { get; set; }
+
+        /// <summary>
+        /// The public keys of the senders whose files are accepted. When there is at least one, only files signed with one of
+        /// them for this very connection and transfer are saved: unsigned files, files signed with another key, changed
+        /// files and recorded transfers sent again are rejected through <see cref="ErrorOccurred"/> before anything of them
+        /// is written under its own name. Null or empty: files are accepted unsigned.
+        /// </summary>
+        public IReadOnlyCollection<RSAParameters> TrustedFileSigners { get; set; }
+
         protected int BufferSize { get; set; } = Constants.MaxBufferSize;
+
+        private readonly ConcurrentDictionary<Guid, TaskCompletionSource<byte[]>> pendingChallenges = new ConcurrentDictionary<Guid, TaskCompletionSource<byte[]>>();
 
         public Communicator(AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType, ushort listenerPortOfServer, params ICipher[] ciphers)
         {
@@ -166,14 +185,50 @@ namespace Mtf.Network
         /// </summary>
         internal void ProcessReceivedData(Socket socket, FileTransferReceiver fileReceiver, byte[] data)
         {
-            if (fileReceiver == null || (ReceivedFilesDirectory == null && fileReceiver.IsIdle))
+            if (fileReceiver == null)
             {
                 OnDataArrived(socket, data);
+                return;
             }
-            else
+
+            fileReceiver.ReadingThreadId = Environment.CurrentManagedThreadId;
+            try
             {
-                fileReceiver.Process(data);
+                // A sender of signed files waits for the peer's challenge even when it does not receive files itself.
+                if (ReceivedFilesDirectory == null && fileReceiver.IsIdle && pendingChallenges.IsEmpty)
+                {
+                    OnDataArrived(socket, data);
+                }
+                else
+                {
+                    fileReceiver.Process(data);
+                }
             }
+            finally
+            {
+                fileReceiver.ReadingThreadId = 0;
+            }
+        }
+
+        /// <summary>
+        /// Returns the file transfer receiver of the connection on <paramref name="socket"/>, if there is one.
+        /// </summary>
+        internal virtual FileTransferReceiver GetFileReceiver(Socket socket)
+        {
+            return null;
+        }
+
+        internal void OnChallengeArrived(Guid transferId, byte[] nonce)
+        {
+            if (pendingChallenges.TryGetValue(transferId, out var challenge))
+            {
+                _ = challenge.TrySetResult(nonce);
+            }
+        }
+
+        internal void SendChallenge(Socket socket, Guid transferId, byte[] nonce)
+        {
+            _ = SendFileFrame(socket, FileTransferProtocol.CreateChallengeFrame(transferId, nonce, GetEncryptionHandler(socket)));
         }
 
         /// <summary>
@@ -199,8 +254,14 @@ namespace Mtf.Network
         /// Other data sent on the connection before, after or between the files reaches the peer's DataArrived as usual,
         /// but do not send on the same socket from another thread while this runs: a concurrent Send may cut into a chunk.
         /// </summary>
+        /// <remarks>
+        /// With <see cref="FileSigningKey"/> set the files are signed: first the peer is asked for a challenge, so do not call
+        /// this from a handler of an event raised by the reading of the same connection (DataArrived, FileReceived), as the
+        /// answer could not be read while the handler runs.
+        /// </remarks>
         /// <returns>False if the connection is not open.</returns>
         /// <exception cref="FileNotFoundException">A file does not exist; nothing has been sent.</exception>
+        /// <exception cref="TimeoutException">Signing: the peer did not answer, e.g. because it does not receive files.</exception>
         public bool SendFiles(Socket socket, IEnumerable<string> filePaths)
         {
             if (filePaths == null)
@@ -221,11 +282,27 @@ namespace Mtf.Network
                 }
             }
 
+            var signingKey = FileSigningKey;
+            if (signingKey.HasValue && signingKey.Value.D == null)
+            {
+                throw new InvalidOperationException($"{nameof(FileSigningKey)} has no private part; it cannot sign.");
+            }
+
             var transferId = Guid.NewGuid();
             var encryptionHandler = GetEncryptionHandler(socket);
+            byte[] nonce = null;
+            if (signingKey.HasValue)
+            {
+                nonce = RequestChallenge(socket, transferId, encryptionHandler);
+                if (nonce == null)
+                {
+                    return false;
+                }
+            }
+
             for (var i = 0; i < files.Count; i++)
             {
-                if (!SendFile(socket, encryptionHandler, transferId, i, files.Count, files[i]))
+                if (!SendFile(socket, encryptionHandler, transferId, i, files.Count, files[i], signingKey, nonce))
                 {
                     return false;
                 }
@@ -233,12 +310,52 @@ namespace Mtf.Network
             return true;
         }
 
-        private bool SendFile(Socket socket, MultiCipherEncryptionHandler encryptionHandler, Guid transferId, int fileIndex, int fileCount, string filePath)
+        /// <summary>
+        /// Asks the peer for the challenge the signatures of this transfer must contain. Returns null if the connection is not open.
+        /// </summary>
+        private byte[] RequestChallenge(Socket socket, Guid transferId, MultiCipherEncryptionHandler encryptionHandler)
+        {
+            var fileReceiver = GetFileReceiver(socket);
+            if (fileReceiver == null)
+            {
+                throw new InvalidOperationException("Signed files can be sent only on a connection whose answers this side reads.");
+            }
+            if (fileReceiver.ReadingThreadId == Environment.CurrentManagedThreadId)
+            {
+                throw new InvalidOperationException("Signed files cannot be sent from a handler of an event raised by the reading of the same connection: the peer's answer could not be read. Send them from another thread.");
+            }
+
+            var challenge = new TaskCompletionSource<byte[]>();
+            pendingChallenges[transferId] = challenge;
+            try
+            {
+                if (!SendFileFrame(socket, FileTransferProtocol.CreateChallengeRequestFrame(transferId, encryptionHandler)))
+                {
+                    return null;
+                }
+                if (!challenge.Task.Wait(FileTransferProtocol.ChallengeTimeoutMilliseconds))
+                {
+                    throw new TimeoutException($"The peer did not answer the file transfer challenge within {FileTransferProtocol.ChallengeTimeoutMilliseconds} ms: it may not receive files ({nameof(ReceivedFilesDirectory)} not set).");
+                }
+                return challenge.Task.Result;
+            }
+            finally
+            {
+                _ = pendingChallenges.TryRemove(transferId, out _);
+            }
+        }
+
+        private bool SendFile(Socket socket, MultiCipherEncryptionHandler encryptionHandler, Guid transferId, int fileIndex, int fileCount, string filePath, RSAParameters? signingKey, byte[] nonce)
         {
             using (var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var hash = SHA256.Create())
             {
                 var length = stream.Length;
-                if (!SendFileFrame(socket, FileTransferProtocol.CreateStartFrame(transferId, fileIndex, fileCount, length, Path.GetFileName(filePath), encryptionHandler)))
+                var name = Path.GetFileName(filePath);
+                var startSignature = signingKey.HasValue
+                    ? FileTransferProtocol.Sign(signingKey.Value, FileTransferProtocol.GetStartSignedData(nonce, transferId, fileIndex, fileCount, length, name))
+                    : null;
+                if (!SendFileFrame(socket, FileTransferProtocol.CreateStartFrame(transferId, fileIndex, fileCount, length, name, startSignature, encryptionHandler)))
                 {
                     return false;
                 }
@@ -259,6 +376,7 @@ namespace Mtf.Network
                         {
                             return false;
                         }
+                        _ = hash.TransformBlock(buffer, 0, read, null, 0);
                         sent += read;
                     }
                 }
@@ -269,7 +387,11 @@ namespace Mtf.Network
                     throw;
                 }
 
-                return SendFileFrame(socket, FileTransferProtocol.CreateFrame(FileFrameKind.End, transferId, fileIndex, Array.Empty<byte>(), 0, 0, encryptionHandler));
+                _ = hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                var endSignature = signingKey.HasValue
+                    ? FileTransferProtocol.Sign(signingKey.Value, FileTransferProtocol.GetEndSignedData(nonce, transferId, fileIndex, fileCount, length, name, hash.Hash))
+                    : null;
+                return SendFileFrame(socket, FileTransferProtocol.CreateEndFrame(transferId, fileIndex, endSignature, encryptionHandler));
             }
         }
 

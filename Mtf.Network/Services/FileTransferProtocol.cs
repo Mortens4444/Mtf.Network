@@ -1,6 +1,8 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Mtf.Network.Services
@@ -10,7 +12,9 @@ namespace Mtf.Network.Services
         Start = 1,
         Data = 2,
         End = 3,
-        Abort = 4
+        Abort = 4,
+        ChallengeRequest = 5,
+        Challenge = 6
     }
 
     /// <summary>
@@ -35,18 +39,35 @@ namespace Mtf.Network.Services
     }
 
     /// <summary>
+    /// The parts of a start frame.
+    /// </summary>
+    internal sealed class FileStartInfo
+    {
+        public int FileCount { get; set; }
+
+        public long FileLength { get; set; }
+
+        public string FileName { get; set; }
+
+        public byte[] Signature { get; set; }
+    }
+
+    /// <summary>
     /// Frames that carry files over a connection that also carries ordinary data.
     /// <para>A frame is <see cref="Magic"/>, the length of the body (Int32) and the body. The body is one or more blocks
     /// (Int32 length + bytes), each encrypted on its own, because an RSA cipher can encrypt only a few hundred bytes at
     /// once. The decrypted blocks joined are the payload: kind (byte), transfer id (16 bytes), file index (Int32) and
     /// the data of the kind:</para>
     /// <list type="bullet">
-    /// <item><description>Start: file count (Int32), file length (Int64), file name (UTF-8).</description></item>
+    /// <item><description>ChallengeRequest (sender to receiver, before signed files): nothing.</description></item>
+    /// <item><description>Challenge (the answer): <see cref="NonceLength"/> random bytes, valid for this transfer on this connection only.</description></item>
+    /// <item><description>Start: file count (Int32), file length (Int64), length of the name (Int32), file name (UTF-8), signature (the rest; empty if unsigned).</description></item>
     /// <item><description>Data: the next part of the file.</description></item>
-    /// <item><description>End: nothing.</description></item>
+    /// <item><description>End: signature (empty if unsigned).</description></item>
     /// <item><description>Abort: the reason (UTF-8); the receiver deletes what it got of the file.</description></item>
     /// </list>
-    /// All numbers are little-endian.
+    /// All numbers are little-endian. A signature is RSA PKCS#1 v1.5 with SHA-256 over <see cref="GetStartSignedData"/>
+    /// or <see cref="GetEndSignedData"/>; both contain the challenge, so a recorded transfer cannot be played again.
     /// </summary>
     internal static class FileTransferProtocol
     {
@@ -73,28 +94,62 @@ namespace Mtf.Network.Services
         /// </summary>
         public const int UndecidedTailWaitMicroseconds = 100 * 1000;
 
+        public const int NonceLength = 32;
+
+        /// <summary>
+        /// How long a sender of signed files waits for the receiver's challenge.
+        /// </summary>
+        public const int ChallengeTimeoutMilliseconds = 10 * 1000;
+
+        /// <summary>
+        /// Challenges a receiver keeps per connection; the oldest is dropped when a new one would exceed it.
+        /// </summary>
+        public const int MaxPendingChallenges = 16;
+
         private const int PayloadHeaderLength = 1 + 16 + sizeof(int);
-        private const int StartDataHeaderLength = sizeof(int) + sizeof(long);
+        private const int StartDataHeaderLength = sizeof(int) + sizeof(long) + sizeof(int);
+
+        private static readonly byte[] StartSignatureLabel = Encoding.ASCII.GetBytes("Mtf.Network file start v1");
+        private static readonly byte[] EndSignatureLabel = Encoding.ASCII.GetBytes("Mtf.Network file end v1");
 
         public static string GetKey(Guid transferId, int fileIndex)
         {
             return transferId.ToString("N", CultureInfo.InvariantCulture) + ":" + fileIndex.ToString(CultureInfo.InvariantCulture);
         }
 
-        public static byte[] CreateStartFrame(Guid transferId, int fileIndex, int fileCount, long fileLength, string fileName, MultiCipherEncryptionHandler encryptionHandler)
+        public static byte[] CreateStartFrame(Guid transferId, int fileIndex, int fileCount, long fileLength, string fileName, byte[] signature, MultiCipherEncryptionHandler encryptionHandler)
         {
             var name = Encoding.UTF8.GetBytes(fileName ?? String.Empty);
-            var data = new byte[StartDataHeaderLength + name.Length];
+            signature = signature ?? Array.Empty<byte>();
+            var data = new byte[StartDataHeaderLength + name.Length + signature.Length];
             WriteInt32(data, 0, fileCount);
             WriteInt64(data, sizeof(int), fileLength);
+            WriteInt32(data, sizeof(int) + sizeof(long), name.Length);
             Buffer.BlockCopy(name, 0, data, StartDataHeaderLength, name.Length);
+            Buffer.BlockCopy(signature, 0, data, StartDataHeaderLength + name.Length, signature.Length);
             return CreateFrame(FileFrameKind.Start, transferId, fileIndex, data, 0, data.Length, encryptionHandler);
+        }
+
+        public static byte[] CreateEndFrame(Guid transferId, int fileIndex, byte[] signature, MultiCipherEncryptionHandler encryptionHandler)
+        {
+            signature = signature ?? Array.Empty<byte>();
+            return CreateFrame(FileFrameKind.End, transferId, fileIndex, signature, 0, signature.Length, encryptionHandler);
         }
 
         public static byte[] CreateAbortFrame(Guid transferId, int fileIndex, string reason, MultiCipherEncryptionHandler encryptionHandler)
         {
             var data = Encoding.UTF8.GetBytes(reason ?? String.Empty);
             return CreateFrame(FileFrameKind.Abort, transferId, fileIndex, data, 0, data.Length, encryptionHandler);
+        }
+
+        public static byte[] CreateChallengeRequestFrame(Guid transferId, MultiCipherEncryptionHandler encryptionHandler)
+        {
+            return CreateFrame(FileFrameKind.ChallengeRequest, transferId, 0, Array.Empty<byte>(), 0, 0, encryptionHandler);
+        }
+
+        public static byte[] CreateChallengeFrame(Guid transferId, byte[] nonce, MultiCipherEncryptionHandler encryptionHandler)
+        {
+            return CreateFrame(FileFrameKind.Challenge, transferId, 0, nonce, 0, nonce.Length, encryptionHandler);
         }
 
         public static byte[] CreateFrame(FileFrameKind kind, Guid transferId, int fileIndex, byte[] data, int offset, int count, MultiCipherEncryptionHandler encryptionHandler)
@@ -149,7 +204,7 @@ namespace Mtf.Network.Services
         public static FileFrame ParseBody(byte[] body, MultiCipherEncryptionHandler decryptionHandler)
         {
             var payload = Decrypt(body, decryptionHandler);
-            if (payload.Length < PayloadHeaderLength || payload[0] < (byte)FileFrameKind.Start || payload[0] > (byte)FileFrameKind.Abort)
+            if (payload.Length < PayloadHeaderLength || payload[0] < (byte)FileFrameKind.Start || payload[0] > (byte)FileFrameKind.Challenge)
             {
                 throw new InvalidDataException("Invalid file transfer frame.");
             }
@@ -165,36 +220,149 @@ namespace Mtf.Network.Services
                 DataOffset = PayloadHeaderLength
             };
 
-            if (frame.Kind == FileFrameKind.Start && frame.DataLength < StartDataHeaderLength)
+            if (frame.Kind == FileFrameKind.Start)
             {
-                throw new InvalidDataException("Invalid file transfer start frame.");
+                var nameLength = frame.DataLength < StartDataHeaderLength ? -1 : ReadInt32(payload, frame.DataOffset + sizeof(int) + sizeof(long));
+                if (nameLength < 0 || nameLength > frame.DataLength - StartDataHeaderLength)
+                {
+                    throw new InvalidDataException("Invalid file transfer start frame.");
+                }
+            }
+            else if (frame.Kind == FileFrameKind.Challenge && frame.DataLength != NonceLength)
+            {
+                throw new InvalidDataException("Invalid file transfer challenge.");
             }
             return frame;
         }
 
-        public static int GetFileCount(FileFrame startFrame)
+        public static FileStartInfo ReadStart(FileFrame startFrame)
         {
-            return ReadInt32(startFrame.Data, startFrame.DataOffset);
+            var offset = startFrame.DataOffset;
+            var nameLength = ReadInt32(startFrame.Data, offset + sizeof(int) + sizeof(long));
+            var nameOffset = offset + StartDataHeaderLength;
+            var signatureOffset = nameOffset + nameLength;
+            return new FileStartInfo
+            {
+                FileCount = ReadInt32(startFrame.Data, offset),
+                FileLength = ReadInt64(startFrame.Data, offset + sizeof(int)),
+                FileName = Encoding.UTF8.GetString(startFrame.Data, nameOffset, nameLength),
+                Signature = Slice(startFrame.Data, signatureOffset, startFrame.Data.Length - signatureOffset)
+            };
         }
 
-        public static long GetFileLength(FileFrame startFrame)
+        /// <summary>
+        /// The kind specific data of the frame: the signature of an end frame, the nonce of a challenge.
+        /// </summary>
+        public static byte[] GetData(FileFrame frame)
         {
-            return ReadInt64(startFrame.Data, startFrame.DataOffset + sizeof(int));
+            return Slice(frame.Data, frame.DataOffset, frame.DataLength);
         }
 
-        public static string GetText(FileFrame frame, int skip)
+        public static string GetText(FileFrame frame)
         {
-            return Encoding.UTF8.GetString(frame.Data, frame.DataOffset + skip, frame.DataLength - skip);
+            return Encoding.UTF8.GetString(frame.Data, frame.DataOffset, frame.DataLength);
         }
 
-        public static string GetFileName(FileFrame startFrame)
+        public static byte[] GetStartSignedData(byte[] nonce, Guid transferId, int fileIndex, int fileCount, long fileLength, string fileName)
         {
-            return GetText(startFrame, StartDataHeaderLength);
+            return GetSignedData(StartSignatureLabel, nonce, transferId, fileIndex, fileCount, fileLength, fileName, Array.Empty<byte>());
+        }
+
+        public static byte[] GetEndSignedData(byte[] nonce, Guid transferId, int fileIndex, int fileCount, long fileLength, string fileName, byte[] contentHash)
+        {
+            return GetSignedData(EndSignatureLabel, nonce, transferId, fileIndex, fileCount, fileLength, fileName, contentHash);
+        }
+
+        public static byte[] Sign(RSAParameters privateKey, byte[] data)
+        {
+            using (var rsa = CreateRsa(privateKey))
+            {
+                return rsa.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            }
+        }
+
+        /// <summary>
+        /// Returns the key among <paramref name="publicKeys"/> that made <paramref name="signature"/>, or null.
+        /// </summary>
+        public static RSAParameters? FindSigner(IEnumerable<RSAParameters> publicKeys, byte[] data, byte[] signature)
+        {
+            if (signature == null || signature.Length == 0)
+            {
+                return null;
+            }
+
+            foreach (var publicKey in publicKeys)
+            {
+                if (Verify(publicKey, data, signature))
+                {
+                    return publicKey;
+                }
+            }
+            return null;
+        }
+
+        public static bool Verify(RSAParameters publicKey, byte[] data, byte[] signature)
+        {
+            try
+            {
+                using (var rsa = CreateRsa(new RSAParameters { Modulus = publicKey.Modulus, Exponent = publicKey.Exponent }))
+                {
+                    return rsa.VerifyData(data, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                }
+            }
+            catch (CryptographicException)
+            {
+                return false;
+            }
         }
 
         public static int ReadInt32(byte[] data, int offset)
         {
             return data[offset] | (data[offset + 1] << 8) | (data[offset + 2] << 16) | (data[offset + 3] << 24);
+        }
+
+        private static RSA CreateRsa(RSAParameters parameters)
+        {
+#if NET462
+            // RSA.Create() is an RSACryptoServiceProvider there, whose default provider may not sign with SHA-256.
+            var rsa = new RSACng();
+#else
+            var rsa = RSA.Create();
+#endif
+            try
+            {
+                rsa.ImportParameters(parameters);
+                return rsa;
+            }
+            catch
+            {
+                rsa.Dispose();
+                throw;
+            }
+        }
+
+        private static byte[] GetSignedData(byte[] label, byte[] nonce, Guid transferId, int fileIndex, int fileCount, long fileLength, string fileName, byte[] contentHash)
+        {
+            var name = Encoding.UTF8.GetBytes(fileName ?? String.Empty);
+            using (var data = new MemoryStream())
+            {
+                var number = new byte[sizeof(long)];
+                data.Write(label, 0, label.Length);
+                data.Write(nonce, 0, nonce.Length);
+                var id = transferId.ToByteArray();
+                data.Write(id, 0, id.Length);
+                WriteInt32(number, 0, fileIndex);
+                data.Write(number, 0, sizeof(int));
+                WriteInt32(number, 0, fileCount);
+                data.Write(number, 0, sizeof(int));
+                WriteInt64(number, 0, fileLength);
+                data.Write(number, 0, sizeof(long));
+                WriteInt32(number, 0, name.Length);
+                data.Write(number, 0, sizeof(int));
+                data.Write(name, 0, name.Length);
+                data.Write(contentHash, 0, contentHash.Length);
+                return data.ToArray();
+            }
         }
 
         private static byte[] Decrypt(byte[] body, MultiCipherEncryptionHandler decryptionHandler)
@@ -216,8 +384,7 @@ namespace Mtf.Network.Services
                         throw new InvalidDataException("Invalid file transfer block length.");
                     }
 
-                    var block = new byte[blockLength];
-                    Buffer.BlockCopy(body, position, block, 0, blockLength);
+                    var block = Slice(body, position, blockLength);
                     position += blockLength;
 
                     var decrypted = decryptionHandler == null ? block : decryptionHandler.Decrypt(block);
@@ -225,6 +392,13 @@ namespace Mtf.Network.Services
                 }
                 return payload.ToArray();
             }
+        }
+
+        private static byte[] Slice(byte[] data, int offset, int count)
+        {
+            var result = new byte[count];
+            Buffer.BlockCopy(data, offset, result, 0, count);
+            return result;
         }
 
         private static long ReadInt64(byte[] data, int offset)

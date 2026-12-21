@@ -97,6 +97,11 @@ namespace Mtf.Network
             handler.SetPeerPublicKey(RsaCipher.RsaKeyHeader, publicKey);
         }
 
+        internal override FileTransferReceiver GetFileReceiver(Socket socket)
+        {
+            return socket != null && fileReceivers.TryGetValue(socket, out var fileReceiver) ? fileReceiver : null;
+        }
+
         protected override MultiCipherEncryptionHandler GetEncryptionHandler(Socket socket)
         {
             return socket != null && clientEncryptionHandlers.TryGetValue(socket, out var handler) ? handler : base.GetEncryptionHandler(socket);
@@ -314,7 +319,8 @@ namespace Mtf.Network
 
         /// <summary>
         /// Sends the files to every connected client; see <see cref="Communicator.SendFiles(Socket, IEnumerable{string})"/>.
-        /// A client the files cannot be sent to is disconnected.
+        /// A client the files cannot be sent to is disconnected; one that does not answer the challenge of signed files
+        /// (it does not receive files) is reported through ErrorOccurred and skipped.
         /// </summary>
         /// <returns>False if the files could not be sent to some client.</returns>
         public bool SendFilesToAllClients(params string[] filePaths)
@@ -335,6 +341,11 @@ namespace Mtf.Network
                     {
                         LogErrorAction(Logger, this, $"Sending files failed to {value}", ex);
                     }
+                    OnErrorOccurred(ex);
+                }
+                catch (TimeoutException ex)
+                {
+                    result = false;
                     OnErrorOccurred(ex);
                 }
             }

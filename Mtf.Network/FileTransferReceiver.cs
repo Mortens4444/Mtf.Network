@@ -2,9 +2,12 @@
 using Mtf.Network.Services;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Sockets;
+using System.Security;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Mtf.Network
@@ -32,6 +35,8 @@ namespace Mtf.Network
         private readonly Socket socket;
         private readonly object filesLock = new object();
         private readonly Dictionary<string, IncomingFile> incomingFiles = new Dictionary<string, IncomingFile>(StringComparer.Ordinal);
+        private readonly Dictionary<Guid, Challenge> challenges = new Dictionary<Guid, Challenge>();
+        private readonly List<Guid> challengeOrder = new List<Guid>();
         private bool closed;
 
         // Used only by the thread that reads the connection.
@@ -39,6 +44,16 @@ namespace Mtf.Network
         private bool pendingUndecided;
         private byte[] frameBody;
         private int frameBodyFilled;
+
+        /// <summary>
+        /// A challenge this side sent: signed files of the transfer must contain its nonce, and each file index may start once.
+        /// </summary>
+        private sealed class Challenge
+        {
+            public byte[] Nonce { get; set; }
+
+            public HashSet<int> StartedFiles { get; } = new HashSet<int>();
+        }
 
         private sealed class IncomingFile
         {
@@ -50,7 +65,14 @@ namespace Mtf.Network
 
             public string Name { get; set; }
 
-            public string Path { get; set; }
+            public string Directory { get; set; }
+
+            public string SafeName { get; set; }
+
+            /// <summary>
+            /// Where the file is written until it has arrived completely (and its signature has been checked).
+            /// </summary>
+            public string TempPath { get; set; }
 
             public long Length { get; set; }
 
@@ -58,15 +80,25 @@ namespace Mtf.Network
 
             public FileStream Stream { get; set; }
 
+            public HashAlgorithm Hash { get; set; }
+
+            /// <summary>
+            /// The trusted key that signed the start of the file; the end must be signed with it too. Null when no signature is required.
+            /// </summary>
+            public RSAParameters? Signer { get; set; }
+
+            public byte[] Nonce { get; set; }
+
             /// <summary>
             /// Deletes what has been received of the file.
             /// </summary>
             public void Discard()
             {
+                Hash.Dispose();
                 try
                 {
                     Stream.Dispose();
-                    File.Delete(Path);
+                    File.Delete(TempPath);
                 }
                 catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
                 {
@@ -90,6 +122,12 @@ namespace Mtf.Network
         /// <see cref="Flush"/> if none arrives.
         /// </summary>
         public bool HasUndecidedTail => pendingUndecided;
+
+        /// <summary>
+        /// The thread that is passing on what has been read from the connection, 0 if none. Waiting for an answer of the
+        /// peer on that thread would block the reading of the answer.
+        /// </summary>
+        public int ReadingThreadId { get; set; }
 
         public void Process(byte[] data)
         {
@@ -179,7 +217,7 @@ namespace Mtf.Network
         }
 
         /// <summary>
-        /// Deletes the files that have not arrived completely. Frames processed afterwards are ignored.
+        /// Deletes the files that have not arrived completely and forgets the challenges. Frames processed afterwards are ignored.
         /// </summary>
         public void Close(bool reportIncompleteFiles)
         {
@@ -193,6 +231,8 @@ namespace Mtf.Network
                 closed = true;
                 files = incomingFiles.Values.ToList();
                 incomingFiles.Clear();
+                challenges.Clear();
+                challengeOrder.Clear();
             }
 
             foreach (var file in files)
@@ -203,6 +243,31 @@ namespace Mtf.Network
                     owner.ReportError(new IOException($"The connection closed before '{file.Name}' arrived completely."));
                 }
             }
+        }
+
+        /// <summary>
+        /// Creates a new random challenge for a transfer: signed files of that transfer are accepted only if they were signed
+        /// together with it. The oldest challenge is forgotten when there would be too many.
+        /// </summary>
+        internal byte[] IssueChallenge(Guid transferId)
+        {
+            var nonce = new byte[FileTransferProtocol.NonceLength];
+            using (var random = RandomNumberGenerator.Create())
+            {
+                random.GetBytes(nonce);
+            }
+
+            lock (filesLock)
+            {
+                RemoveChallenge(transferId);
+                while (challengeOrder.Count >= FileTransferProtocol.MaxPendingChallenges)
+                {
+                    RemoveChallenge(challengeOrder[0]);
+                }
+                challenges.Add(transferId, new Challenge { Nonce = nonce });
+                challengeOrder.Add(transferId);
+            }
+            return nonce;
         }
 
         /// <summary>
@@ -271,30 +336,54 @@ namespace Mtf.Network
                 case FileFrameKind.End:
                     EndFile(frame);
                     break;
-                default:
+                case FileFrameKind.Abort:
                     AbortFile(frame);
                     break;
+                case FileFrameKind.ChallengeRequest:
+                    AnswerChallengeRequest(frame);
+                    break;
+                default:
+                    owner.OnChallengeArrived(frame.TransferId, FileTransferProtocol.GetData(frame));
+                    break;
+            }
+        }
+
+        private void AnswerChallengeRequest(FileFrame frame)
+        {
+            // A side that does not receive files does not answer: the sender's SendFiles times out and says why.
+            if (owner.ReceivedFilesDirectory == null)
+            {
+                return;
+            }
+
+            var nonce = IssueChallenge(frame.TransferId);
+            try
+            {
+                owner.SendChallenge(socket, frame.TransferId, nonce);
+            }
+            catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException)
+            {
+                owner.ReportError(ex);
             }
         }
 
         private void StartFile(FileFrame frame)
         {
-            var fileCount = FileTransferProtocol.GetFileCount(frame);
-            var length = FileTransferProtocol.GetFileLength(frame);
-            var name = FileTransferProtocol.GetFileName(frame);
-            if (fileCount < 1 || frame.FileIndex < 0 || frame.FileIndex >= fileCount || length < 0)
+            var start = FileTransferProtocol.ReadStart(frame);
+            if (start.FileCount < 1 || frame.FileIndex < 0 || frame.FileIndex >= start.FileCount || start.FileLength < 0)
             {
-                owner.ReportError(new InvalidDataException($"Invalid file transfer start frame for '{name}'."));
+                owner.ReportError(new InvalidDataException($"Invalid file transfer start frame for '{start.FileName}'."));
                 return;
             }
 
             var directory = owner.ReceivedFilesDirectory;
             if (String.IsNullOrEmpty(directory))
             {
-                owner.ReportError(new InvalidOperationException($"'{name}' arrived, but {nameof(Communicator.ReceivedFilesDirectory)} is not set."));
+                owner.ReportError(new InvalidOperationException($"'{start.FileName}' arrived, but {nameof(Communicator.ReceivedFilesDirectory)} is not set."));
                 return;
             }
 
+            var trustedSigners = owner.TrustedFileSigners;
             Exception error = null;
             lock (filesLock)
             {
@@ -303,36 +392,96 @@ namespace Mtf.Network
                     return;
                 }
 
-                if (incomingFiles.TryGetValue(frame.Key, out var previous))
+                RSAParameters? signer = null;
+                byte[] nonce = null;
+                if (trustedSigners != null && trustedSigners.Count > 0)
                 {
-                    _ = incomingFiles.Remove(frame.Key);
-                    previous.Discard();
+                    error = CheckStartSignature(frame, start, trustedSigners, out signer, out nonce);
                 }
 
-                try
+                if (error == null)
                 {
-                    _ = Directory.CreateDirectory(directory);
-                    var stream = CreateUniqueFile(directory, ToSafeFileName(name), out var path);
-                    incomingFiles.Add(frame.Key, new IncomingFile
+                    if (incomingFiles.TryGetValue(frame.Key, out var previous))
                     {
-                        TransferId = frame.TransferId,
-                        FileIndex = frame.FileIndex,
-                        FileCount = fileCount,
-                        Name = name,
-                        Path = path,
-                        Length = length,
-                        Stream = stream
-                    });
-                }
-                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is NotSupportedException)
-                {
-                    error = ex;
+                        _ = incomingFiles.Remove(frame.Key);
+                        previous.Discard();
+                    }
+
+                    HashAlgorithm hash = null;
+                    try
+                    {
+                        _ = System.IO.Directory.CreateDirectory(directory);
+                        var safeName = ToSafeFileName(start.FileName);
+                        hash = SHA256.Create();
+                        var stream = CreateTempFile(directory, safeName, out var tempPath);
+                        incomingFiles.Add(frame.Key, new IncomingFile
+                        {
+                            TransferId = frame.TransferId,
+                            FileIndex = frame.FileIndex,
+                            FileCount = start.FileCount,
+                            Name = start.FileName,
+                            Directory = directory,
+                            SafeName = safeName,
+                            TempPath = tempPath,
+                            Length = start.FileLength,
+                            Stream = stream,
+                            Hash = hash,
+                            Signer = signer,
+                            Nonce = nonce
+                        });
+                    }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException || ex is NotSupportedException)
+                    {
+                        hash?.Dispose();
+                        error = ex;
+                    }
                 }
             }
 
             if (error != null)
             {
                 owner.ReportError(error);
+            }
+        }
+
+        /// <summary>
+        /// Checks that the start of the file was signed by a trusted key together with this connection's challenge for the
+        /// transfer, and that this file of the transfer has not started before. Must be called under the files lock.
+        /// </summary>
+        private SecurityException CheckStartSignature(FileFrame frame, FileStartInfo start, IReadOnlyCollection<RSAParameters> trustedSigners, out RSAParameters? signer, out byte[] nonce)
+        {
+            signer = null;
+            nonce = null;
+            if (!challenges.TryGetValue(frame.TransferId, out var challenge))
+            {
+                return new SecurityException($"'{start.FileName}' was rejected: it does not answer a challenge of this connection (unsigned, or sent again).");
+            }
+            if (challenge.StartedFiles.Contains(frame.FileIndex))
+            {
+                return new SecurityException($"'{start.FileName}' was rejected: this file of the transfer has already been sent once.");
+            }
+
+            var signedData = FileTransferProtocol.GetStartSignedData(challenge.Nonce, frame.TransferId, frame.FileIndex, start.FileCount, start.FileLength, start.FileName);
+            signer = FileTransferProtocol.FindSigner(trustedSigners, signedData, start.Signature);
+            if (!signer.HasValue)
+            {
+                return new SecurityException($"'{start.FileName}' was rejected: it is not signed by a trusted key.");
+            }
+
+            nonce = challenge.Nonce;
+            _ = challenge.StartedFiles.Add(frame.FileIndex);
+            if (challenge.StartedFiles.Count >= start.FileCount)
+            {
+                RemoveChallenge(frame.TransferId);
+            }
+            return null;
+        }
+
+        private void RemoveChallenge(Guid transferId)
+        {
+            if (challenges.Remove(transferId))
+            {
+                _ = challengeOrder.Remove(transferId);
             }
         }
 
@@ -355,6 +504,7 @@ namespace Mtf.Network
                     }
 
                     file.Stream.Write(frame.Data, frame.DataOffset, frame.DataLength);
+                    _ = file.Hash.TransformBlock(frame.Data, frame.DataOffset, frame.DataLength, null, 0);
                     file.Received += frame.DataLength;
                 }
                 catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException || ex is NotSupportedException)
@@ -390,10 +540,22 @@ namespace Mtf.Network
                         throw new InvalidDataException($"'{file.Name}' ended after {file.Received} of the {file.Length} bytes announced.");
                     }
 
+                    _ = file.Hash.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                    if (file.Signer.HasValue)
+                    {
+                        var signedData = FileTransferProtocol.GetEndSignedData(file.Nonce, file.TransferId, file.FileIndex, file.FileCount, file.Length, file.Name, file.Hash.Hash);
+                        if (!FileTransferProtocol.Verify(file.Signer.Value, signedData, FileTransferProtocol.GetData(frame)))
+                        {
+                            throw new SecurityException($"'{file.Name}' was rejected: its content is not what the trusted key signed.");
+                        }
+                    }
+
                     file.Stream.Dispose();
-                    received = new FileReceivedEventArgs(socket, file.TransferId, file.FileIndex, file.FileCount, file.Name, file.Path, file.Length);
+                    file.Hash.Dispose();
+                    var path = MoveToUniqueFile(file.TempPath, file.Directory, file.SafeName);
+                    received = new FileReceivedEventArgs(socket, file.TransferId, file.FileIndex, file.FileCount, file.Name, path, file.Length);
                 }
-                catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
+                catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException || ex is SecurityException)
                 {
                     file.Discard();
                     error = ex;
@@ -430,7 +592,7 @@ namespace Mtf.Network
             }
 
             file.Discard();
-            owner.ReportError(new IOException($"The sender stopped sending '{file.Name}': {FileTransferProtocol.GetText(frame, 0)}"));
+            owner.ReportError(new IOException($"The sender stopped sending '{file.Name}': {FileTransferProtocol.GetText(frame)}"));
         }
 
         private void Deliver(byte[] data, int offset, int count)
@@ -451,18 +613,39 @@ namespace Mtf.Network
             }
         }
 
-        private static FileStream CreateUniqueFile(string directory, string fileName, out string path)
+        private static FileStream CreateTempFile(string directory, string fileName, out string path)
+        {
+            for (var i = 0; ; i++)
+            {
+                var suffix = Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture).Substring(0, 8);
+                path = Path.Combine(directory, $"{fileName}.{suffix}.part");
+                try
+                {
+                    return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                }
+                catch (IOException) when (i < 100 && File.Exists(path))
+                {
+                    // Taken: try another suffix.
+                }
+            }
+        }
+
+        /// <summary>
+        /// Gives the received file its name; a file that already exists is never overwritten: "name (1).ext" is tried next.
+        /// </summary>
+        private static string MoveToUniqueFile(string tempPath, string directory, string fileName)
         {
             var stem = Path.GetFileNameWithoutExtension(fileName);
             var extension = Path.GetExtension(fileName);
             for (var i = 0; ; i++)
             {
-                path = Path.Combine(directory, i == 0 ? fileName : $"{stem} ({i}){extension}");
+                var path = Path.Combine(directory, i == 0 ? fileName : $"{stem} ({i}){extension}");
                 try
                 {
-                    return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    File.Move(tempPath, path);
+                    return path;
                 }
-                catch (IOException) when (i < 10000 && (File.Exists(path) || Directory.Exists(path)))
+                catch (IOException) when (i < 10000 && (File.Exists(path) || System.IO.Directory.Exists(path)))
                 {
                     // Taken: try the next number.
                 }

@@ -11,6 +11,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -141,7 +142,7 @@ namespace Mtf.Network.UnitTest
             var directory = Path.Combine(rootDirectory, "received");
             var id = Guid.NewGuid();
             var stream = Concat(
-                FileTransferProtocol.CreateStartFrame(id, 0, 1, 10, "a.txt", null),
+                FileTransferProtocol.CreateStartFrame(id, 0, 1, 10, "a.txt", null, null),
                 FileTransferProtocol.CreateFrame(FileFrameKind.Data, id, 0, new byte[5], 0, 5, null),
                 FileTransferProtocol.CreateAbortFrame(id, 0, "disk error", null));
             var harness = new ReceiverHarness(directory);
@@ -160,7 +161,7 @@ namespace Mtf.Network.UnitTest
             var directory = Path.Combine(rootDirectory, "received");
             var id = Guid.NewGuid();
             var stream = Concat(
-                FileTransferProtocol.CreateStartFrame(id, 0, 1, 10, "a.txt", null),
+                FileTransferProtocol.CreateStartFrame(id, 0, 1, 10, "a.txt", null, null),
                 FileTransferProtocol.CreateFrame(FileFrameKind.Data, id, 0, new byte[5], 0, 5, null));
             var harness = new ReceiverHarness(directory);
 
@@ -178,7 +179,7 @@ namespace Mtf.Network.UnitTest
             var directory = Path.Combine(rootDirectory, "received");
             var id = Guid.NewGuid();
             var stream = Concat(
-                FileTransferProtocol.CreateStartFrame(id, 0, 1, 2, "a.txt", null),
+                FileTransferProtocol.CreateStartFrame(id, 0, 1, 2, "a.txt", null, null),
                 FileTransferProtocol.CreateFrame(FileFrameKind.Data, id, 0, new byte[5], 0, 5, null),
                 FileTransferProtocol.CreateFrame(FileFrameKind.End, id, 0, Array.Empty<byte>(), 0, 0, null));
             var harness = new ReceiverHarness(directory);
@@ -188,6 +189,194 @@ namespace Mtf.Network.UnitTest
             Assert.That(harness.Files, Is.Empty);
             Assert.That(harness.Errors, Has.Count.EqualTo(1));
             Assert.That(Directory.GetFiles(directory), Is.Empty);
+        }
+
+        [Test]
+        public void FilesSignedByATrustedKeyForThisChallengeAreAccepted()
+        {
+            var key = CreateRsaParameters();
+            var content = CreateContent(70000, 10);
+            var harness = new ReceiverHarness(Path.Combine(rootDirectory, "received"));
+            harness.Communicator.TrustedFileSigners = new[] { PublicPart(CreateRsaParameters()), PublicPart(key) };
+            var id = Guid.NewGuid();
+            var nonce = harness.Receiver.IssueChallenge(id);
+
+            harness.Process(BuildTransfer(null, id, key, nonce, new[] { "app.py", "empty.txt" }, new[] { content, Array.Empty<byte>() }));
+
+            Assert.That(harness.Errors, Is.Empty);
+            Assert.That(harness.Files.Select(f => f.FileName), Is.EqualTo(new[] { "app.py", "empty.txt" }));
+            Assert.That(File.ReadAllBytes(harness.Files[0].FilePath), Is.EqualTo(content));
+            Assert.That(Directory.GetFiles(Path.Combine(rootDirectory, "received"), "*.part"), Is.Empty);
+        }
+
+        [Test]
+        public void UnsignedFilesAreRejectedWhenSignaturesAreRequired()
+        {
+            var directory = Path.Combine(rootDirectory, "received");
+            var harness = new ReceiverHarness(directory);
+            harness.Communicator.TrustedFileSigners = new[] { PublicPart(CreateRsaParameters()) };
+            var id = Guid.NewGuid();
+            var nonce = harness.Receiver.IssueChallenge(id);
+
+            harness.Process(BuildTransfer(null, id, null, nonce, new[] { "app.py" }, new[] { CreateContent(100, 11) }));
+
+            AssertRejected(harness, directory);
+        }
+
+        [Test]
+        public void FilesSignedByAnUntrustedKeyAreRejected()
+        {
+            var directory = Path.Combine(rootDirectory, "received");
+            var harness = new ReceiverHarness(directory);
+            harness.Communicator.TrustedFileSigners = new[] { PublicPart(CreateRsaParameters()) };
+            var id = Guid.NewGuid();
+            var nonce = harness.Receiver.IssueChallenge(id);
+
+            harness.Process(BuildTransfer(null, id, CreateRsaParameters(), nonce, new[] { "app.py" }, new[] { CreateContent(100, 12) }));
+
+            AssertRejected(harness, directory);
+        }
+
+        [Test]
+        public void RecordedTransferPlayedAgainIsRejected()
+        {
+            var key = CreateRsaParameters();
+            var directory = Path.Combine(rootDirectory, "received");
+            var harness = new ReceiverHarness(directory);
+            harness.Communicator.TrustedFileSigners = new[] { PublicPart(key) };
+            var id = Guid.NewGuid();
+            var recorded = BuildTransfer(null, id, key, harness.Receiver.IssueChallenge(id), new[] { "app.py" }, new[] { CreateContent(100, 13) });
+            harness.Process(recorded);
+            Assert.That(harness.Files, Has.Count.EqualTo(1));
+
+            // Again on the same connection, then on a new connection that has a new challenge for the same transfer.
+            harness.Process(recorded);
+            var newConnection = new ReceiverHarness(directory);
+            newConnection.Communicator.TrustedFileSigners = new[] { PublicPart(key) };
+            _ = newConnection.Receiver.IssueChallenge(id);
+            newConnection.Process(recorded);
+
+            Assert.That(harness.Files, Has.Count.EqualTo(1));
+            Assert.That(harness.Errors, Has.Count.EqualTo(1).And.All.TypeOf<SecurityException>());
+            Assert.That(newConnection.Files, Is.Empty);
+            Assert.That(newConnection.Errors, Has.Count.EqualTo(1).And.All.TypeOf<SecurityException>());
+            Assert.That(Directory.GetFiles(directory), Has.Length.EqualTo(1));
+        }
+
+        [Test]
+        public void ChangedContentIsRejected()
+        {
+            var key = CreateRsaParameters();
+            var directory = Path.Combine(rootDirectory, "received");
+            var harness = new ReceiverHarness(directory);
+            harness.Communicator.TrustedFileSigners = new[] { PublicPart(key) };
+            var id = Guid.NewGuid();
+            var nonce = harness.Receiver.IssueChallenge(id);
+            var signed = BuildTransfer(null, id, key, nonce, new[] { "app.py" }, new[] { Encoding.UTF8.GetBytes("print('good')") });
+            var changed = BuildTransfer(null, id, null, null, new[] { "app.py" }, new[] { Encoding.UTF8.GetBytes("print('evil')") });
+
+            // What a man in the middle could do: keep the signed start and end frames, but put another data frame between them.
+            var dataFrame = Slice(changed, FindSecondFrame(changed), FindThirdFrame(changed) - FindSecondFrame(changed));
+            harness.Process(Concat(Slice(signed, 0, FindSecondFrame(signed)), dataFrame, Slice(signed, FindThirdFrame(signed), signed.Length - FindThirdFrame(signed))));
+
+            AssertRejected(harness, directory);
+        }
+
+        [TestCase(false, TestName = "ClientSendsSignedFilesToServer_NoEncryption")]
+        [TestCase(true, TestName = "ClientSendsSignedFilesToServer_CaesarAndRsa")]
+        public void ClientSendsSignedFilesToServer(bool encrypt)
+        {
+            var key = CreateRsaParameters();
+            var files = new[] { CreateFile("app.py", 100 * 1024, 14), CreateFile("readme.txt", 5, 15) };
+            var serverDirectory = Path.Combine(rootDirectory, "server");
+
+            using (var server = new Server(ipAddress: IPAddress.Loopback, ciphers: CreateCiphers(encrypt)) { ReceivedFilesDirectory = serverDirectory, TrustedFileSigners = new[] { PublicPart(key) } })
+            {
+                var received = new Collector(server);
+                server.Start();
+
+                // A client without the key: its files are rejected.
+                using (var stranger = new Client(server, ciphers: CreateCiphers(encrypt)))
+                {
+                    stranger.Connect();
+                    Assert.That(stranger.SendFiles(files), Is.True);
+                    Assert.That(SpinWait.SpinUntil(() => received.Errors.Count >= files.Length, Timeout), Is.True, received.Describe());
+                    Assert.That(received.Errors, Has.All.TypeOf<SecurityException>());
+                }
+
+                received.ClearErrors();
+                using (var client = new Client(server, ciphers: CreateCiphers(encrypt)) { FileSigningKey = key })
+                {
+                    client.ErrorOccurred += (s, e) => received.AddError(e.Exception);
+                    client.Connect();
+
+                    Assert.That(client.SendFiles(files), Is.True);
+                    Assert.That(received.WaitForFiles(files.Length), Is.True, received.Describe());
+                    Assert.That(received.Errors, Is.Empty);
+                }
+
+                AssertReceived(received.Files, files, serverDirectory);
+                Assert.That(Directory.GetFiles(serverDirectory), Has.Length.EqualTo(files.Length));
+            }
+        }
+
+        [Test]
+        public void ServerSendsSignedFilesToClient()
+        {
+            var key = CreateRsaParameters();
+            var file = CreateFile("update.zip", 1000, 16);
+            var clientDirectory = Path.Combine(rootDirectory, "client");
+
+            using (var server = new Server(ipAddress: IPAddress.Loopback) { FileSigningKey = key })
+            {
+                server.Start();
+                using (var client = new Client(server) { ReceivedFilesDirectory = clientDirectory, TrustedFileSigners = new[] { PublicPart(key) } })
+                {
+                    var received = new Collector(client);
+                    server.ErrorOccurred += (s, e) => received.AddError(e.Exception);
+                    client.Connect();
+                    Assert.That(SpinWait.SpinUntil(() => server.ConnectedClients.Count == 1, Timeout), Is.True);
+
+                    Assert.That(server.SendFilesToAllClients(file), Is.True);
+
+                    Assert.That(received.WaitForFiles(1), Is.True, received.Describe());
+                    Assert.That(File.ReadAllBytes(received.Files[0].FilePath), Is.EqualTo(File.ReadAllBytes(file)));
+                }
+            }
+        }
+
+        [Test]
+        public void SigningFromAHandlerOfTheSameConnectionFailsInsteadOfHanging()
+        {
+            var file = CreateFile("a.txt", 1, 17);
+            using (var server = new Server(ipAddress: IPAddress.Loopback) { ReceivedFilesDirectory = Path.Combine(rootDirectory, "server") })
+            {
+                server.Start();
+                using (var client = new Client(server) { FileSigningKey = CreateRsaParameters() })
+                using (var done = new ManualResetEventSlim(false))
+                {
+                    Exception error = null;
+                    client.DataArrived += (s, e) =>
+                    {
+                        try
+                        {
+                            _ = client.SendFiles(file);
+                        }
+                        catch (InvalidOperationException ex)
+                        {
+                            error = ex;
+                        }
+                        done.Set();
+                    };
+                    client.Connect();
+                    Assert.That(SpinWait.SpinUntil(() => server.ConnectedClients.Count == 1, Timeout), Is.True);
+
+                    Assert.That(server.SendMessageToAllClients("go"), Is.True);
+
+                    Assert.That(done.Wait(Timeout), Is.True);
+                    Assert.That(error, Is.Not.Null);
+                }
+            }
         }
 
         [TestCase("a.txt", "a.txt")]
@@ -284,6 +473,37 @@ namespace Mtf.Network.UnitTest
             Assert.Throws<FileNotFoundException>(() => communicator.SendFiles(existing, Path.Combine(rootDirectory, "missing.txt")));
         }
 
+        private static void AssertRejected(ReceiverHarness harness, string directory)
+        {
+            Assert.That(harness.Files, Is.Empty);
+            Assert.That(harness.Errors, Has.Count.EqualTo(1));
+            Assert.That(harness.Errors[0], Is.TypeOf<SecurityException>());
+            Assert.That(Directory.Exists(directory) ? Directory.GetFiles(directory) : Array.Empty<string>(), Is.Empty);
+        }
+
+        private static int FindSecondFrame(byte[] transfer)
+        {
+            return FindFrame(transfer, 1);
+        }
+
+        private static int FindThirdFrame(byte[] transfer)
+        {
+            return FindFrame(transfer, 2);
+        }
+
+        /// <summary>
+        /// Returns where the frame with the given zero-based position starts in a series of frames.
+        /// </summary>
+        private static int FindFrame(byte[] transfer, int position)
+        {
+            var offset = 0;
+            for (var i = 0; i < position; i++)
+            {
+                offset += FileTransferProtocol.HeaderLength + FileTransferProtocol.ReadInt32(transfer, offset + FileTransferProtocol.Magic.Length);
+            }
+            return offset;
+        }
+
         private static void AssertReceived(IList<FileReceivedEventArgs> received, string[] sentFiles, string directory)
         {
             Assert.That(received.Select(f => f.FileName), Is.EqualTo(sentFiles.Select(Path.GetFileName)));
@@ -330,21 +550,45 @@ namespace Mtf.Network.UnitTest
 
         private static byte[] BuildTransfer(MultiCipherEncryptionHandler encryptionHandler, string[] names, byte[][] contents)
         {
-            var id = Guid.NewGuid();
+            return BuildTransfer(encryptionHandler, Guid.NewGuid(), null, null, names, contents);
+        }
+
+        /// <summary>
+        /// Builds the frames SendFiles sends; signed with <paramref name="signingKey"/> and <paramref name="nonce"/> unless it is null.
+        /// </summary>
+        private static byte[] BuildTransfer(MultiCipherEncryptionHandler encryptionHandler, Guid id, RSAParameters? signingKey, byte[] nonce, string[] names, byte[][] contents)
+        {
             using (var stream = new MemoryStream())
             {
                 for (var i = 0; i < names.Length; i++)
                 {
-                    Write(stream, FileTransferProtocol.CreateStartFrame(id, i, names.Length, contents[i].Length, names[i], encryptionHandler));
+                    byte[] startSignature = null;
+                    byte[] endSignature = null;
+                    if (signingKey.HasValue)
+                    {
+                        startSignature = FileTransferProtocol.Sign(signingKey.Value, FileTransferProtocol.GetStartSignedData(nonce, id, i, names.Length, contents[i].Length, names[i]));
+                        using (var sha256 = SHA256.Create())
+                        {
+                            var hash = sha256.ComputeHash(contents[i]);
+                            endSignature = FileTransferProtocol.Sign(signingKey.Value, FileTransferProtocol.GetEndSignedData(nonce, id, i, names.Length, contents[i].Length, names[i], hash));
+                        }
+                    }
+
+                    Write(stream, FileTransferProtocol.CreateStartFrame(id, i, names.Length, contents[i].Length, names[i], startSignature, encryptionHandler));
                     for (var offset = 0; offset < contents[i].Length; offset += FileTransferProtocol.ChunkSize)
                     {
                         var count = Math.Min(FileTransferProtocol.ChunkSize, contents[i].Length - offset);
                         Write(stream, FileTransferProtocol.CreateFrame(FileFrameKind.Data, id, i, contents[i], offset, count, encryptionHandler));
                     }
-                    Write(stream, FileTransferProtocol.CreateFrame(FileFrameKind.End, id, i, Array.Empty<byte>(), 0, 0, encryptionHandler));
+                    Write(stream, FileTransferProtocol.CreateEndFrame(id, i, endSignature, encryptionHandler));
                 }
                 return stream.ToArray();
             }
+        }
+
+        private static RSAParameters PublicPart(RSAParameters key)
+        {
+            return new RSAParameters { Modulus = key.Modulus, Exponent = key.Exponent };
         }
 
         private static void Write(Stream stream, byte[] data)
@@ -447,6 +691,14 @@ namespace Mtf.Network.UnitTest
                     {
                         return errors.ToList();
                     }
+                }
+            }
+
+            public void ClearErrors()
+            {
+                lock (sync)
+                {
+                    errors.Clear();
                 }
             }
 
