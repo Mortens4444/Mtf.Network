@@ -268,7 +268,7 @@ Everything goes through TLS once `Connect()` returns: messages, files, both dire
 - The firewall opens only the server's port.
 - Renew the certificate before it expires and give the clients the new hash.
 
-TLS uses the operating system's protocols: TLS 1.2 or 1.3 on .NET 10, TLS 1.2 on .NET Framework 4.6.2 and .NET Standard 2.0.
+TLS uses the operating system's protocols: TLS 1.2 or 1.3 on .NET 10 and .NET 11, TLS 1.2 on .NET Framework 4.6.2 and .NET Standard 2.0.
 
 ## Class: PipeServer
 

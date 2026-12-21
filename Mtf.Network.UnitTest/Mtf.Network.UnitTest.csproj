@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Library</OutputType>
-    <TargetFrameworks>net10.0-windows10.0.19041.0;net462</TargetFrameworks>
+    <TargetFrameworks>net11.0-windows10.0.19041.0;net10.0-windows10.0.19041.0;net462</TargetFrameworks>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <IsPackable>false</IsPackable>
