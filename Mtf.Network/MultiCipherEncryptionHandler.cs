@@ -114,8 +114,8 @@ namespace Mtf.Network
         }
 
         /// <summary>
-        /// Disposes the peer ciphers created by SetPeerPublicKey and encrypts with this side's own ciphers
-        /// in their place again. Ciphers passed to SetPeerEncryptionKey are left as they are.
+        /// Drops the peer ciphers created by SetPeerPublicKey and encrypts with this side's own ciphers in their place
+        /// again. Ciphers passed to SetPeerEncryptionKey are left as they are.
         /// </summary>
         public void ResetPeerEncryptionKeys()
         {
@@ -130,35 +130,82 @@ namespace Mtf.Network
 
         /// <summary>
         /// Returns the longest data <see cref="Encrypt"/> can take at once: an RSA cipher encrypts only a little less
-        /// than its key length. Int32.MaxValue when no cipher limits it.
+        /// than its key length, and the ciphers before it (e.g. AES padding) may make the data longer on its way there.
+        /// Int32.MaxValue when no cipher limits it.
         /// </summary>
         internal int GetMaxEncryptBlockSize()
         {
-            var result = Int32.MaxValue;
-            foreach (var cipher in encryptCiphers)
+            var ciphers = (ICipher[])encryptCiphers.Clone();
+            var limit = Int32.MaxValue;
+            foreach (var cipher in ciphers)
             {
                 if (cipher is RsaCipher rsaCipher && rsaCipher.PublicKeyParameters.Modulus != null)
                 {
-                    // OAEP with SHA-256 needs 2 * 32 + 2 bytes of the block, PKCS#1 v1.5 needs 11.
-                    var overhead = UsesOaepPadding(rsaCipher) ? 66 : 11;
-                    result = Math.Min(result, Math.Max(1, rsaCipher.PublicKeyParameters.Modulus.Length - overhead));
+                    limit = GetMaxRsaInput(rsaCipher);
+                    break;
                 }
             }
-            return result;
+            if (limit == Int32.MaxValue || Fits(ciphers, limit))
+            {
+                return limit;
+            }
+
+            // The ciphers before the RSA one grow the data: find the longest block that still fits.
+            var low = 1;
+            var high = limit - 1;
+            while (low < high)
+            {
+                var middle = low + ((high - low + 1) / 2);
+                if (Fits(ciphers, middle))
+                {
+                    low = middle;
+                }
+                else
+                {
+                    high = middle - 1;
+                }
+            }
+            return low;
+        }
+
+        /// <summary>
+        /// Whether data of the given length gets through every cipher: each RSA cipher must get at most what its key
+        /// can encrypt. The other ciphers are run on dummy data to see how long their output is.
+        /// </summary>
+        private static bool Fits(ICipher[] ciphers, int length)
+        {
+            var data = new byte[length];
+            foreach (var cipher in ciphers)
+            {
+                if (cipher is RsaCipher rsaCipher && rsaCipher.PublicKeyParameters.Modulus != null)
+                {
+                    if (data.Length > GetMaxRsaInput(rsaCipher))
+                    {
+                        return false;
+                    }
+                    data = new byte[rsaCipher.PublicKeyParameters.Modulus.Length];
+                }
+                else
+                {
+                    data = cipher.Encrypt(data) ?? data;
+                }
+            }
+            return true;
+        }
+
+        private static int GetMaxRsaInput(RsaCipher rsaCipher)
+        {
+            // OAEP with SHA-256 needs 2 * 32 + 2 bytes of the block, PKCS#1 v1.5 needs 11.
+            var overhead = UsesOaepPadding(rsaCipher) ? 66 : 11;
+            return Math.Max(1, rsaCipher.PublicKeyParameters.Modulus.Length - overhead);
         }
 
         private void ReplaceEncryptCipher(int index, ICipher cipher, bool owned)
         {
-            var previous = encryptCiphers[index];
-            var previousOwned = ownedPeerCiphers[index];
+            // The replaced peer cipher is not disposed: another thread may be encrypting with it right now (e.g. a send to
+            // all clients while one of them disconnects). The garbage collector frees it.
             encryptCiphers[index] = cipher;
             ownedPeerCiphers[index] = owned;
-
-            // Only peer ciphers created here are ours to dispose, never the caller's.
-            if (previousOwned && previous != cipher && previous is IDisposable disposable)
-            {
-                disposable.Dispose();
-            }
         }
 
         // RsaCipher does not expose its padding mode; fall back to its default (OAEP) if it cannot be read.

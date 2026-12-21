@@ -12,6 +12,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -75,6 +76,12 @@ namespace Mtf.Network
         private readonly ConcurrentDictionary<Socket, TlsChannel> tlsChannels = new ConcurrentDictionary<Socket, TlsChannel>();
 
         /// <summary>
+        /// Keeps the sends of several threads to one plain socket apart: a blocking send may go out in parts, and the
+        /// library itself sends from the reading thread (challenge answers, keys) while a SendFiles may be running.
+        /// </summary>
+        private readonly ConditionalWeakTable<Socket, object> sendLocks = new ConditionalWeakTable<Socket, object>();
+
+        /// <summary>
         /// A TLS stream and the lock that keeps the writes of several threads apart (TLS cannot write twice at the same time).
         /// </summary>
         private sealed class TlsChannel
@@ -123,15 +130,8 @@ namespace Mtf.Network
         {
             try
             {
-                if (Send(Socket, bytes))
-                {
-                    if (appendNewLine)
-                    {
-                        _ = Send(Socket, Encoding.GetBytes(Environment.NewLine), false, false);
-                    }
-                    return true;
-                }
-                return false;
+                // One send: the data and its line break are not split by a send of another thread.
+                return Send(Socket, bytes, appendNewLine);
             }
             catch
             {
@@ -141,14 +141,7 @@ namespace Mtf.Network
 
         public Task<bool> SendAsync(byte[] bytes, bool appendNewLine = false)
         {
-            var socket = Socket;
-            var tls = GetTlsChannel(socket);
-            if (tls != null)
-            {
-                var encryptionHandler = GetEncryptionHandler(socket);
-                return Task.Run(() => SendTls(tls, socket, bytes, appendNewLine, true, encryptionHandler));
-            }
-            return SocketSendHelper.SendAsync(socket, bytes, appendNewLine, Encoding, GetEncryptionHandler(socket));
+            return SendInBackground(Socket, bytes, appendNewLine);
         }
 
         public bool Send(Socket socket, string message, bool appendNewLine = false)
@@ -158,22 +151,54 @@ namespace Mtf.Network
 
         public Task<bool> SendAsync(Socket socket, string message, bool appendNewLine = false)
         {
-            var data = ConvertMessageToData(message, appendNewLine);
-            var tls = GetTlsChannel(socket);
-            if (tls != null)
-            {
-                var encryptionHandler = GetEncryptionHandler(socket);
-                return Task.Run(() => SendTls(tls, socket, data, appendNewLine, true, encryptionHandler));
-            }
-            return SocketSendHelper.SendAsync(socket, data, appendNewLine, Encoding, GetEncryptionHandler(socket));
+            // The line break is part of the data already.
+            return SendInBackground(socket, ConvertMessageToData(message, appendNewLine), false);
         }
 
+        /// <summary>
+        /// Sends the bytes as one piece: sends of other threads to the same socket come before or after them, never
+        /// in between.
+        /// </summary>
         public bool Send(Socket socket, byte[] bytes, bool appendNewLine = false, bool encryptData = true)
         {
             var tls = GetTlsChannel(socket);
-            return tls == null
-                ? SocketSendHelper.Send(socket, bytes, socket, appendNewLine, encryptData, Encoding, GetEncryptionHandler(socket))
-                : SendTls(tls, socket, bytes, appendNewLine, encryptData, GetEncryptionHandler(socket));
+            if (tls != null)
+            {
+                return SendTls(tls, socket, bytes, appendNewLine, encryptData, GetEncryptionHandler(socket));
+            }
+            if (socket == null)
+            {
+                return SocketSendHelper.Send(null, bytes, null, appendNewLine, encryptData, Encoding, GetEncryptionHandler(null));
+            }
+
+            lock (sendLocks.GetValue(socket, _ => new object()))
+            {
+                return SocketSendHelper.Send(socket, bytes, socket, appendNewLine, encryptData, Encoding, GetEncryptionHandler(socket));
+            }
+        }
+
+        /// <summary>
+        /// Sends on a thread pool thread, so that the send keeps the order and integrity guarantees of
+        /// <see cref="Send(Socket, byte[], bool, bool)"/>. A broken connection gives false.
+        /// </summary>
+        private Task<bool> SendInBackground(Socket socket, byte[] bytes, bool appendNewLine)
+        {
+            if (bytes == null)
+            {
+                throw new ArgumentNullException(nameof(bytes), "Data to send cannot be null.");
+            }
+
+            return Task.Run(() =>
+            {
+                try
+                {
+                    return Send(socket, bytes, appendNewLine);
+                }
+                catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException)
+                {
+                    return false;
+                }
+            });
         }
 
         /// <summary>
@@ -368,8 +393,8 @@ namespace Mtf.Network
         /// <summary>
         /// Sends the files to the peer on <paramref name="socket"/>, one after the other, in chunks of 64 KB. The peer saves
         /// them into its <see cref="ReceivedFilesDirectory"/> and raises <see cref="FileReceived"/> for each of them.
-        /// Other data sent on the connection before, after or between the files reaches the peer's DataArrived as usual,
-        /// but do not send on the same socket from another thread while this runs: a concurrent Send may cut into a chunk.
+        /// Other data sent on the connection before, after or between the files reaches the peer's DataArrived as usual;
+        /// a Send of another thread may come between two chunks but never cuts into one.
         /// </summary>
         /// <remarks>
         /// With <see cref="FileSigningKey"/> set the files are signed: first the peer is asked for a challenge, so do not call

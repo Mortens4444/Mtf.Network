@@ -52,6 +52,17 @@ namespace Mtf.Network
         /// </summary>
         private readonly ConcurrentDictionary<Socket, byte> clientsInTlsHandshake = new ConcurrentDictionary<Socket, byte>();
 
+        /// <summary>
+        /// The beginnings of public key frames whose end has not arrived yet.
+        /// </summary>
+        private readonly ConcurrentDictionary<Socket, byte[]> pendingKeyFrames = new ConcurrentDictionary<Socket, byte[]>();
+
+        private const int MaxKeyFrameLength = 64 * 1024;
+
+        private const int AcceptRetryDelayMilliseconds = 100;
+
+        private const string UnknownEndPoint = "unknown";
+
         private readonly List<ICommand> RegisteredCommands = LoadCommands(typeof(RsaKeyCommand).Namespace);
 
         public Server(AddressFamily addressFamily = AddressFamily.InterNetwork,
@@ -73,9 +84,15 @@ namespace Mtf.Network
             Initialize();
             var cts = new CancellationTokenSource();
             CancellationTokenSource = cts;
-            var socket = Socket;
-            socket.BeginAccept(ar => AcceptCallback(ar, socket, cts), null);
+            _ = AcceptClientsAsync(Socket, cts);
         }
+
+        /// <summary>
+        /// How long (ms) sending to one client may block before that client is disconnected, so that a client that
+        /// stops reading cannot hold up the sends to the others. Zero or less: no limit. It applies to the clients that
+        /// connect after it is set.
+        /// </summary>
+        public int ClientSendTimeout { get; set; } = Constants.ClientSendTimeout;
 
         /// <summary>
         /// Stops listening on ListenerPort
@@ -94,13 +111,12 @@ namespace Mtf.Network
                 {
                     SendAsymmetricCiphersPublicKeys(clientSocket);
                 }
+                catch (Exception ex) when (IsConnectionError(ex))
+                {
+                    DropClient(clientSocket, "Sending public key", ex);
+                }
                 catch (Exception ex)
                 {
-                    var value = RemoveClient(clientSocket);
-                    if (Logger != null)
-                    {
-                        LogErrorAction(Logger, this, $"Sending public key failed to {value}", ex);
-                    }
                     OnErrorOccurred(ex);
                 }
             }
@@ -150,150 +166,144 @@ namespace Mtf.Network
             SocketConfigurator.SetBufferSize(Socket);
         }
 
-        private void AcceptCallback(IAsyncResult ar, Socket socket, CancellationTokenSource cts)
+        /// <summary>
+        /// Accepts clients until the listener is stopped. This is a loop and not a callback that starts the next accept,
+        /// because an accept that completes at once runs its callback on the same stack: a flood of connections would
+        /// overflow it.
+        /// </summary>
+        private async Task AcceptClientsAsync(Socket listener, CancellationTokenSource cts)
         {
-            try
+            while (!cts.IsCancellationRequested)
             {
-                var clientSocket = socket.EndAccept(ar);
-
-                var certificate = TlsCertificate;
-                if (certificate != null)
-                {
-                    _ = ServeTlsClientAsync(clientSocket, certificate, cts);
-                }
-                else
-                {
-                    var state = new StateObject
-                    {
-                        Socket = clientSocket
-                    };
-
-                    fileReceivers[clientSocket] = new FileTransferReceiver(this, clientSocket);
-                    ConnectedClients.TryAdd(clientSocket, clientSocket.RemoteEndPoint.ToString());
-
-                    state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
-                }
-            }
-            catch (Exception ex) when (cts.IsCancellationRequested && (ex is ObjectDisposedException || ex is SocketException))
-            {
-                // This generation's listener was stopped while an accept was pending (.NET Framework throws
-                // ObjectDisposedException, .NET 8 SocketException(OperationAborted)); do not re-arm.
-                return;
-            }
-            catch (Exception ex)
-            {
-                OnErrorOccurred(ex);
-            }
-
-            if (!cts.IsCancellationRequested)
-            {
+                Socket clientSocket;
                 try
                 {
-                    socket.BeginAccept(nextAr => AcceptCallback(nextAr, socket, cts), null);
+                    clientSocket = await AcceptAsync(listener).ConfigureAwait(false);
                 }
-                catch (ObjectDisposedException) when (cts.IsCancellationRequested)
+                catch (Exception ex) when (cts.IsCancellationRequested && (ex is ObjectDisposedException || ex is SocketException))
                 {
-                    // Stop() closed the listener between the cancellation check and BeginAccept.
+                    // This generation's listener was stopped while an accept was pending (.NET Framework throws
+                    // ObjectDisposedException, .NET SocketException(OperationAborted)).
+                    return;
+                }
+                catch (ObjectDisposedException ex)
+                {
+                    OnErrorOccurred(ex);
+                    return;
                 }
                 catch (Exception ex)
                 {
+                    // E.g. a client that reset the connection before it was accepted, or no more sockets for a moment.
                     OnErrorOccurred(ex);
+                    if (!(ex is SocketException socketException) || (socketException.SocketErrorCode != SocketError.ConnectionReset && socketException.SocketErrorCode != SocketError.ConnectionAborted))
+                    {
+                        await Task.Delay(AcceptRetryDelayMilliseconds).ConfigureAwait(false);
+                    }
+                    continue;
                 }
+
+                ConfigureClientSocket(clientSocket);
+                var certificate = TlsCertificate;
+                _ = certificate != null
+                    ? ServeTlsClientAsync(clientSocket, certificate, cts)
+                    : ServePlainClientAsync(clientSocket, cts);
             }
         }
 
-        private void ServerReadCallback(IAsyncResult ar, CancellationTokenSource cts)
+        private static Task<Socket> AcceptAsync(Socket listener)
         {
-            if (ar == null)
-            {
-                return;
-            }
-            var state = (StateObject)ar.AsyncState;
-            if (state == null)
-            {
-                return;
-            }
+#if NET5_0_OR_GREATER
+            return listener.AcceptAsync();
+#else
+            return Task<Socket>.Factory.FromAsync(listener.BeginAccept, listener.EndAccept, null);
+#endif
+        }
 
-            var clientSocket = state.Socket;
-            _ = fileReceivers.TryGetValue(clientSocket, out var fileReceiver);
+        private static Task<int> ReceiveAsync(Socket socket, byte[] buffer)
+        {
+#if NET5_0_OR_GREATER
+            return socket.ReceiveAsync(new ArraySegment<byte>(buffer), SocketFlags.None);
+#else
+            return Task<int>.Factory.FromAsync((callback, state) => socket.BeginReceive(buffer, 0, buffer.Length, SocketFlags.None, callback, state), socket.EndReceive, null);
+#endif
+        }
+
+        private void ConfigureClientSocket(Socket clientSocket)
+        {
             try
             {
-                if (clientSocket.IsSocketConnected())
+                if (ClientSendTimeout > 0)
                 {
-                    var read = clientSocket.EndReceive(ar);
-                    if (read > 0)
-                    {
-                        var bytes = new byte[read];
-                        Array.Copy(state.Buffer, 0, bytes, 0, read);
-
-                        HandleReceivedBytes(clientSocket, fileReceiver, bytes);
-                        CompleteUndecidedTail(clientSocket, fileReceiver);
-                        state.ReadFromSocket(readAr => ServerReadCallback(readAr, cts));
-                    }
-                    else
-                    {
-                        fileReceiver?.Flush();
-                        Console.WriteLine($"{nameof(Server)} {nameof(ServerReadCallback)} - Client {clientSocket?.RemoteEndPoint} disconnected gracefully.");
-                        RemoveClient(clientSocket);
-                        clientSocket.CloseSocket();
-                    }
-                }
-                else
-                {
-                    fileReceiver?.Flush();
-                    Console.Error.WriteLine($"{nameof(Server)} {nameof(ServerReadCallback)} - Client {clientSocket?.RemoteEndPoint} detected as disconnected before EndReceive.");
-                    RemoveClient(clientSocket);
-                    clientSocket.CloseSocket();
+                    clientSocket.SendTimeout = ClientSendTimeout;
                 }
             }
-            catch (SocketException ex)
-                when (ex.SocketErrorCode == SocketError.ConnectionReset || // WSAECONNRESET
-                    ex.SocketErrorCode == SocketError.ConnectionAborted || // WSAECONNABORTED
-                    ex.SocketErrorCode == SocketError.Shutdown) // WSANOTINITIALISED
+            catch (Exception ex) when (IsConnectionError(ex))
             {
-                Console.Error.WriteLine($"{nameof(Server)} {nameof(ServerReadCallback)} - Client {clientSocket?.RemoteEndPoint} disconnected abruptly (Error: {ex.SocketErrorCode}).");
-                RemoveClient(clientSocket);
-                clientSocket.CloseSocket();
-                OnErrorOccurred(ex);
-            }
-            catch (ObjectDisposedException ex)
-            {
-                RemoveClient(clientSocket);
-                if (!cts.IsCancellationRequested)
-                {
-                    Console.Error.WriteLine($"{nameof(Server)} {nameof(ServerReadCallback)} - A client socket was already disposed.");
-                    OnErrorOccurred(ex);
-                }
-            }
-            catch (Exception ex) 
-            {
-                Console.Error.WriteLine($"Error reading from client {clientSocket?.RemoteEndPoint}: {ex.Message}");
-                RemoveClient(clientSocket);
-                clientSocket.CloseSocket();
-                OnErrorOccurred(ex);
+                // The client is gone already; reading from it finds that out.
             }
         }
 
         /// <summary>
-        /// Runs a command the bytes carry, or passes them on as data.
+        /// Registers the client. Returns null if the server was disposed meanwhile: it has closed the clients it knew of.
         /// </summary>
-        private void HandleReceivedBytes(Socket clientSocket, FileTransferReceiver fileReceiver, byte[] bytes)
+        private FileTransferReceiver AddClient(Socket clientSocket, CancellationTokenSource cts)
         {
-            // The inside of a file transfer frame is never a command, even if it looks like one.
-            if (fileReceiver == null || fileReceiver.IsIdle)
+            var fileReceiver = new FileTransferReceiver(this, clientSocket);
+            fileReceivers[clientSocket] = fileReceiver;
+            ConnectedClients[clientSocket] = GetEndPointText(clientSocket);
+            return cts.IsCancellationRequested ? null : fileReceiver;
+        }
+
+        private static string GetEndPointText(Socket socket)
+        {
+            try
             {
-                var message = Encoding.GetString(bytes);
-                foreach (var command in RegisteredCommands)
+                return socket.RemoteEndPoint?.ToString() ?? UnknownEndPoint;
+            }
+            catch (Exception ex) when (IsConnectionError(ex))
+            {
+                return UnknownEndPoint;
+            }
+        }
+
+        /// <summary>
+        /// Reads from a client until it disconnects. A loop and not a callback that starts the next read: a read that
+        /// completes at once (the data is already there, e.g. during an upload) would run its callback on the same stack
+        /// and a long upload would overflow it.
+        /// </summary>
+        private async Task ServePlainClientAsync(Socket clientSocket, CancellationTokenSource cts)
+        {
+            try
+            {
+                var fileReceiver = AddClient(clientSocket, cts);
+                if (fileReceiver == null)
                 {
-                    if (command.CanHandle(message))
+                    return;
+                }
+
+                var buffer = new byte[Constants.MaxBufferSize];
+                while (true)
+                {
+                    var count = await ReceiveAsync(clientSocket, buffer).ConfigureAwait(false);
+                    if (count == 0)
                     {
-                        command.Execute(message, clientSocket, this);
-                        return;
+                        // The client closed the connection.
+                        fileReceiver.Flush();
+                        break;
                     }
+
+                    HandleReceivedBytes(clientSocket, fileReceiver, ByteArray.Slice(buffer, 0, count));
+                    CompleteUndecidedTail(clientSocket, fileReceiver);
                 }
             }
-
-            ProcessReceivedData(clientSocket, fileReceiver, bytes);
+            catch (Exception ex)
+            {
+                ReportConnectionError(clientSocket, cts, ex);
+            }
+            finally
+            {
+                DisconnectClient(clientSocket);
+            }
         }
 
         /// <summary>
@@ -314,7 +324,7 @@ namespace Mtf.Network
                 if (await Task.WhenAny(handshake, Task.Delay(TlsSupport.HandshakeTimeoutMilliseconds)).ConfigureAwait(false) != handshake)
                 {
                     _ = handshake.ContinueWith(t => t.Exception, TaskScheduler.Default);
-                    throw new TimeoutException($"The TLS handshake with {clientSocket.RemoteEndPoint} did not complete within {TlsSupport.HandshakeTimeoutMilliseconds} ms.");
+                    throw new TimeoutException($"The TLS handshake with {GetEndPointText(clientSocket)} did not complete within {TlsSupport.HandshakeTimeoutMilliseconds} ms.");
                 }
                 await handshake.ConfigureAwait(false);
             }
@@ -333,15 +343,16 @@ namespace Mtf.Network
                 _ = clientsInTlsHandshake.TryRemove(clientSocket, out _);
             }
 
-            var fileReceiver = new FileTransferReceiver(this, clientSocket);
-            RegisterTlsStream(clientSocket, tls);
-            fileReceivers[clientSocket] = fileReceiver;
-            ConnectedClients.TryAdd(clientSocket, clientSocket.RemoteEndPoint.ToString());
-
-            var buffer = new byte[Constants.MaxBufferSize];
-            var connectionLost = true;
             try
             {
+                RegisterTlsStream(clientSocket, tls);
+                var fileReceiver = AddClient(clientSocket, cts);
+                if (fileReceiver == null)
+                {
+                    return;
+                }
+
+                var buffer = new byte[Constants.MaxBufferSize];
                 while (true)
                 {
                     var read = tls.ReadAsync(buffer, 0, buffer.Length);
@@ -359,24 +370,131 @@ namespace Mtf.Network
                         break;
                     }
 
-                    var bytes = new byte[count];
-                    Array.Copy(buffer, 0, bytes, 0, count);
-                    HandleReceivedBytes(clientSocket, fileReceiver, bytes);
+                    HandleReceivedBytes(clientSocket, fileReceiver, ByteArray.Slice(buffer, 0, count));
                 }
             }
             catch (Exception ex)
             {
-                // Dispose() closes the connections; that is not an error.
-                connectionLost = !cts.IsCancellationRequested || !(ex is IOException || ex is ObjectDisposedException || ex is SocketException);
-                if (connectionLost)
-                {
-                    OnErrorOccurred(ex);
-                }
+                ReportConnectionError(clientSocket, cts, ex);
             }
             finally
             {
-                _ = RemoveClient(clientSocket);
-                clientSocket.CloseSocket();
+                // Closes the TLS stream too.
+                DisconnectClient(clientSocket);
+            }
+        }
+
+        /// <summary>
+        /// Reports why reading from a client ended, unless this side closed the connection (Dispose, DisconnectClient).
+        /// </summary>
+        private void ReportConnectionError(Socket clientSocket, CancellationTokenSource cts, Exception exception)
+        {
+            if (!cts.IsCancellationRequested && ConnectedClients.ContainsKey(clientSocket))
+            {
+                OnErrorOccurred(exception);
+            }
+        }
+
+        /// <summary>
+        /// Runs a command the bytes carry, or passes them on as data. A failure (an invalid key, data that cannot be
+        /// decrypted, a DataArrived handler that threw) is reported; the client stays connected.
+        /// </summary>
+        private void HandleReceivedBytes(Socket clientSocket, FileTransferReceiver fileReceiver, byte[] bytes)
+        {
+            try
+            {
+                HandleCommandsAndData(clientSocket, fileReceiver, bytes);
+            }
+            catch (Exception ex)
+            {
+                OnErrorOccurred(ex);
+            }
+        }
+
+        private void HandleCommandsAndData(Socket clientSocket, FileTransferReceiver fileReceiver, byte[] bytes)
+        {
+            // The inside of a file transfer frame is never a command, even if it looks like one.
+            if (fileReceiver != null && !fileReceiver.IsIdle)
+            {
+                ProcessReceivedData(clientSocket, fileReceiver, bytes);
+                return;
+            }
+
+            // A key frame may arrive in several reads, and data may follow it in the same read.
+            if (pendingKeyFrames.TryRemove(clientSocket, out var keyFrameStart))
+            {
+                bytes = ByteArray.Concat(keyFrameStart, bytes);
+            }
+
+            var keyHeader = Encoding.GetBytes(RsaCipher.RsaKeyHeader);
+            if (ByteArray.StartsWith(bytes, keyHeader))
+            {
+                var terminator = Encoding.GetBytes(RsaKeyCommand.KeyTerminator);
+                var end = ByteArray.IndexOf(bytes, terminator, keyHeader.Length);
+                if (end < 0)
+                {
+                    if (bytes.Length > MaxKeyFrameLength)
+                    {
+                        throw new InvalidDataException($"The public key frame of {GetEndPointText(clientSocket)} is longer than {MaxKeyFrameLength} bytes.");
+                    }
+
+                    pendingKeyFrames[clientSocket] = bytes;
+                    return;
+                }
+
+                var frameLength = end + terminator.Length;
+                if (!RunCommand(clientSocket, Encoding.GetString(bytes, 0, frameLength)))
+                {
+                    ProcessReceivedData(clientSocket, fileReceiver, ByteArray.Slice(bytes, 0, frameLength));
+                }
+                if (frameLength < bytes.Length)
+                {
+                    HandleCommandsAndData(clientSocket, fileReceiver, ByteArray.Slice(bytes, frameLength, bytes.Length - frameLength));
+                }
+                return;
+            }
+
+            if (!RunCommand(clientSocket, Encoding.GetString(bytes)))
+            {
+                ProcessReceivedData(clientSocket, fileReceiver, bytes);
+            }
+        }
+
+        private bool RunCommand(Socket clientSocket, string message)
+        {
+            foreach (var command in RegisteredCommands)
+            {
+                if (command.CanHandle(message))
+                {
+                    command.Execute(message, clientSocket, this);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// A broken connection: the client cannot be sent to or read from any more.
+        /// </summary>
+        private static bool IsConnectionError(Exception exception)
+        {
+            return exception is SocketException || exception is ObjectDisposedException;
+        }
+
+        /// <summary>
+        /// Forgets a client whose connection broke during a send to all clients, and closes the connection.
+        /// </summary>
+        private void DropClient(Socket clientSocket, string action, Exception exception)
+        {
+            var value = RemoveClient(clientSocket);
+            clientSocket.CloseSocket();
+            if (exception != null)
+            {
+                if (Logger != null)
+                {
+                    LogErrorAction(Logger, this, $"{action} failed to {value}", exception);
+                }
+                OnErrorOccurred(exception);
             }
         }
 
@@ -418,6 +536,7 @@ namespace Mtf.Network
                 fileReceiver.Close(true);
             }
             CloseTlsStream(clientSocket);
+            _ = pendingKeyFrames.TryRemove(clientSocket, out _);
             ClientPublicKeys.TryRemove(clientSocket, out _);
             if (clientEncryptionHandlers.TryRemove(clientSocket, out var handler))
             {
@@ -434,15 +553,22 @@ namespace Mtf.Network
             {
                 try
                 {
-                    result &= Send(clientSocket, data, appendNewLine);
+                    if (!Send(clientSocket, data, appendNewLine))
+                    {
+                        // Not connected any more, or the TLS stream broke (e.g. ClientSendTimeout).
+                        result = false;
+                        DropClient(clientSocket, "Sending data", null);
+                    }
+                }
+                catch (Exception ex) when (IsConnectionError(ex))
+                {
+                    result = false;
+                    DropClient(clientSocket, "Sending data", ex);
                 }
                 catch (Exception ex)
                 {
-                    var value = RemoveClient(clientSocket);
-                    if (Logger != null)
-                    {
-                        LogErrorAction(Logger, this, $"Sending data failed to {value}", ex);
-                    }
+                    // E.g. data the client's cipher cannot encrypt: the connection itself is fine.
+                    result = false;
                     OnErrorOccurred(ex);
                 }
             }
@@ -462,18 +588,17 @@ namespace Mtf.Network
             {
                 try
                 {
-                    result &= SendFiles(clientSocket, filePaths);
+                    if (!SendFiles(clientSocket, filePaths))
+                    {
+                        // A frame may have been cut: the connection cannot be used any more.
+                        result = false;
+                        DropClient(clientSocket, "Sending files", null);
+                    }
                 }
-                catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException)
+                catch (Exception ex) when (IsConnectionError(ex))
                 {
                     result = false;
-                    var value = RemoveClient(clientSocket);
-                    clientSocket.CloseSocket();
-                    if (Logger != null)
-                    {
-                        LogErrorAction(Logger, this, $"Sending files failed to {value}", ex);
-                    }
-                    OnErrorOccurred(ex);
+                    DropClient(clientSocket, "Sending files", ex);
                 }
                 catch (TimeoutException ex)
                 {

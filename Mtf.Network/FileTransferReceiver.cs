@@ -43,7 +43,13 @@ namespace Mtf.Network
         private byte[] pending;
         private bool pendingUndecided;
         private byte[] frameBody;
+        private int frameBodyLength;
         private int frameBodyFilled;
+
+        /// <summary>
+        /// Enough for a data frame of 64 KB encrypted with a 2048-bit RSA key.
+        /// </summary>
+        private const int InitialFrameBodyCapacity = 128 * 1024;
 
         /// <summary>
         /// A challenge this side sent: signed files of the transfer must contain its nonce, and each file index may start once.
@@ -138,9 +144,29 @@ namespace Mtf.Network
 
             if (pending != null)
             {
-                data = Concat(pending, data);
+                var held = pending;
                 pending = null;
-                pendingUndecided = false;
+                if (pendingUndecided)
+                {
+                    pendingUndecided = false;
+                    var partial = PartialMagicLength(held, 0);
+                    if (MagicContinues(partial, data))
+                    {
+                        // The data before the magic is passed on as its own piece, as it was read.
+                        Deliver(held, 0, held.Length - partial);
+                        data = Concat(Slice(held, held.Length - partial, partial), data);
+                    }
+                    else
+                    {
+                        // Ordinary data: passed on as it was read, not joined with the next read (each read may have
+                        // been encrypted on its own).
+                        Deliver(held, 0, held.Length);
+                    }
+                }
+                else
+                {
+                    data = Concat(held, data);
+                }
             }
 
             var magic = FileTransferProtocol.Magic;
@@ -149,11 +175,12 @@ namespace Mtf.Network
             {
                 if (frameBody != null)
                 {
-                    var count = Math.Min(frameBody.Length - frameBodyFilled, data.Length - offset);
+                    var count = Math.Min(frameBodyLength - frameBodyFilled, data.Length - offset);
+                    EnsureFrameBodyCapacity(frameBodyFilled + count);
                     Buffer.BlockCopy(data, offset, frameBody, frameBodyFilled, count);
                     frameBodyFilled += count;
                     offset += count;
-                    if (frameBodyFilled == frameBody.Length)
+                    if (frameBodyFilled == frameBodyLength)
                     {
                         var body = frameBody;
                         frameBody = null;
@@ -196,10 +223,45 @@ namespace Mtf.Network
                 }
 
                 Deliver(data, offset, start - offset);
-                frameBody = new byte[bodyLength];
+
+                // The buffer grows with what arrives: a header alone must not make the receiver allocate the most a
+                // body may be.
+                frameBody = new byte[Math.Min(bodyLength, InitialFrameBodyCapacity)];
+                frameBodyLength = bodyLength;
                 frameBodyFilled = 0;
                 offset = start + FileTransferProtocol.HeaderLength;
             }
+        }
+
+        private void EnsureFrameBodyCapacity(int needed)
+        {
+            if (needed > frameBody.Length)
+            {
+                Array.Resize(ref frameBody, Math.Min(frameBodyLength, Math.Max(needed, frameBody.Length * 2)));
+            }
+        }
+
+        /// <summary>
+        /// Whether <paramref name="data"/> goes on with the rest of the magic whose first <paramref name="partial"/> bytes
+        /// ended the previous read (as far as <paramref name="data"/> reaches).
+        /// </summary>
+        private static bool MagicContinues(int partial, byte[] data)
+        {
+            if (partial == 0)
+            {
+                return false;
+            }
+
+            var magic = FileTransferProtocol.Magic;
+            var length = Math.Min(magic.Length - partial, data.Length);
+            for (var i = 0; i < length; i++)
+            {
+                if (data[i] != magic[partial + i])
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         /// <summary>
@@ -408,6 +470,12 @@ namespace Mtf.Network
                 if (trustedSigners != null && trustedSigners.Count > 0)
                 {
                     error = CheckStartSignature(frame, start, trustedSigners, out signer, out nonce);
+                }
+
+                if (error == null && !incomingFiles.ContainsKey(frame.Key) && incomingFiles.Count >= FileTransferProtocol.MaxIncomingFiles)
+                {
+                    // SendFiles sends one file at a time: so many files in progress at once is an attack on the file handles.
+                    error = new InvalidDataException($"'{start.FileName}' was rejected: {FileTransferProtocol.MaxIncomingFiles} files are being received on this connection already.");
                 }
 
                 if (error == null)

@@ -122,5 +122,53 @@ namespace Mtf.Network.UnitTest
             Assert.That(handler.Encrypt(new byte[] { 10 }), Is.EqualTo(new byte[] { 11 }));
             Assert.That(handler.Decrypt(new byte[] { 11 }), Is.EqualTo(new byte[] { 10 }));
         }
+
+        [Test]
+        public void MaxEncryptBlockSize_LeavesRoomForThePaddingOfACipherBeforeRsa()
+        {
+            using (var aes = new AesCipher(new byte[32], new byte[16]))
+            using (var rsa = new RsaCipher(CreateKey()))
+            {
+                var handler = new MultiCipherEncryptionHandler(new ICipher[] { aes, rsa });
+
+                var blockSize = handler.GetMaxEncryptBlockSize();
+
+                Assert.That(() => handler.Encrypt(new byte[blockSize]), Throws.Nothing);
+                Assert.That(() => handler.Encrypt(new byte[blockSize + 16]), Throws.InstanceOf<CryptographicException>());
+            }
+        }
+
+        [Test]
+        public void MaxEncryptBlockSize_IsTheRsaLimit_WhenNothingGrowsTheData()
+        {
+            using (var rsa = new RsaCipher(CreateKey()))
+            {
+                var handler = new MultiCipherEncryptionHandler(new ICipher[] { new CaesarCipher(3), rsa });
+
+                // 2048-bit key with OAEP-SHA256: 256 - 66 bytes.
+                Assert.That(handler.GetMaxEncryptBlockSize(), Is.EqualTo(190));
+            }
+        }
+
+        [Test]
+        public void ResetPeerEncryptionKeys_DoesNotBreakAnEncryptionInProgress()
+        {
+            // A send to all clients may be encrypting with a client's key while that client disconnects.
+            var own = new RsaCipher(CreateKey());
+            var handler = new MultiCipherEncryptionHandler(new ICipher[] { own });
+            var peerKey = CreateKey();
+            _ = handler.SetPeerPublicKey(RsaCipher.RsaKeyHeader, new RSAParameters { Modulus = peerKey.Modulus, Exponent = peerKey.Exponent });
+            var peerCipher = GetEncryptCipher(handler);
+
+            handler.ResetPeerEncryptionKeys();
+
+            Assert.That(() => peerCipher.Encrypt(new byte[] { 1, 2, 3 }), Throws.Nothing);
+        }
+
+        private static ICipher GetEncryptCipher(MultiCipherEncryptionHandler handler)
+        {
+            var field = typeof(MultiCipherEncryptionHandler).GetField("encryptCiphers", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            return ((ICipher[])field.GetValue(handler))[0];
+        }
     }
 }

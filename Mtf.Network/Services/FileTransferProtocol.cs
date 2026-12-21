@@ -86,7 +86,12 @@ namespace Mtf.Network.Services
         /// <summary>
         /// A header announcing a longer body is taken for ordinary data that happens to contain the magic.
         /// </summary>
-        public const int MaxBodyLength = 16 * 1024 * 1024;
+        public const int MaxBodyLength = 4 * 1024 * 1024;
+
+        /// <summary>
+        /// Files one connection may be receiving at the same time; SendFiles sends them one after the other.
+        /// </summary>
+        public const int MaxIncomingFiles = 16;
 
         /// <summary>
         /// How long the receiver waits for the rest of a magic whose beginning ended a read, before it passes the bytes on

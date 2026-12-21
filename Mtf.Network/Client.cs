@@ -24,6 +24,17 @@ namespace Mtf.Network
         private FileTransferReceiver currentFileReceiver;
 
         /// <summary>
+        /// Whether Connect() has been called on the current socket: a socket that has connected (or failed to) cannot
+        /// connect again, so the next Connect() needs a new one.
+        /// </summary>
+        private bool socketUsed;
+
+        /// <summary>
+        /// Set when the server closed the connection or it broke. Socket.Connected stays true after a graceful close.
+        /// </summary>
+        private volatile bool connectionEnded;
+
+        /// <summary>
         /// State of one connection's key exchange. Every Connect() gets its own, so a receiver left over from an
         /// earlier connection can never end or feed the key exchange of a newer one.
         /// </summary>
@@ -85,18 +96,41 @@ namespace Mtf.Network
 
         public int ListenerPortOfClient => ((IPEndPoint)Socket.LocalEndPoint)?.Port ?? Constants.NotFound;
 
+        /// <summary>
+        /// Whether the connection is open: connected, and not closed by the server.
+        /// </summary>
+        public bool IsConnected => Socket.Connected && !connectionEnded;
+
         public void Connect()
         {
-            if (!Socket.Connected)
+            if (!IsConnected)
             {
+                if (socketUsed)
+                {
+                    // The previous connection failed or ended.
+                    ReplaceSocket();
+                }
+
                 // A key received on a previous connection (possibly to another server) must not be reused.
                 MultiCipherEncryptionHandler.ResetPeerEncryptionKeys();
 
                 var exchangeKeys = ExchangeAsymmetricKeys && MultiCipherEncryptionHandler.Ciphers.Any(c => c is IAsymmetricCipher);
                 var keyExchange = exchangeKeys ? new PeerKeyExchange() : null;
 
+                CancellationTokenSource?.Dispose();
                 CancellationTokenSource = new CancellationTokenSource();
-                Socket.Connect(ServerHostnameOrIPAddress, ListenerPortOfServer, Timeout, NetUtils.GetLocalIPAddresses);
+                socketUsed = true;
+                try
+                {
+                    Socket.Connect(ServerHostnameOrIPAddress, ListenerPortOfServer, Timeout, NetUtils.GetLocalIPAddresses);
+                }
+                catch
+                {
+                    // The failed socket may be closed already; the next Connect() starts on a new one.
+                    ReplaceSocket();
+                    throw;
+                }
+
                 if (UseTls)
                 {
                     AuthenticateTls();
@@ -173,24 +207,35 @@ namespace Mtf.Network
 
         private void AbortConnection()
         {
-            CancellationTokenSource.Cancel();
-            CloseTlsStream(Socket);
-            Socket.CloseSocket();
-            CreateSocket();
+            ReplaceSocket();
         }
 
         public void Disconnect()
         {
-            if (Socket.Connected)
+            // Also after the server closed the connection or it broke: the socket must be closed then too.
+            if (socketUsed)
             {
-                // Close the socket and start the next Connect() on a fresh one. Socket.Disconnect(true) would
-                // keep the local port, and reconnecting to the same server from it fails (WSAEADDRINUSE) while the
-                // old connection is in TIME_WAIT; it also blocked while a Receive() was pending.
-                CancellationTokenSource?.Cancel();
-                CloseTlsStream(Socket);
-                Socket.CloseSocket();
-                CreateSocket();
+                ReplaceSocket();
             }
+        }
+
+        /// <summary>
+        /// Ends the connection, if any, and starts the next Connect() on a fresh socket. Socket.Disconnect(true) would
+        /// keep the local port, and reconnecting to the same server from it fails (WSAEADDRINUSE) while the old
+        /// connection is in TIME_WAIT; it also blocked while a Receive() was pending.
+        /// </summary>
+        private void ReplaceSocket()
+        {
+            try
+            {
+                CancellationTokenSource?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            CloseTlsStream(Socket);
+            Socket.CloseSocket();
+            CreateSocket();
         }
 
         protected override void DisposeManagedResources()
@@ -207,6 +252,8 @@ namespace Mtf.Network
 
         private void CreateSocket()
         {
+            socketUsed = false;
+            connectionEnded = false;
             Socket = new Socket(AddressFamily, SocketType, ProtocolType)
             {
                 DontFragment = true
@@ -289,6 +336,10 @@ namespace Mtf.Network
             var connectionLost = !cancellationToken.IsCancellationRequested;
             if (connectionLost)
             {
+                if (socket == Socket)
+                {
+                    connectionEnded = true;
+                }
                 fileReceiver.Flush();
             }
             fileReceiver.Close(connectionLost);

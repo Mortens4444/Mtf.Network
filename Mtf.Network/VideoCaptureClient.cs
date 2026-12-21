@@ -94,7 +94,19 @@ namespace Mtf.Network
                 };
                 client.DataArrived += ClientDataArrivedEventHandler;
                 SocketConfigurator.SetBufferSize(client.Socket, BufferSize);
-                client.Connect();
+                try
+                {
+                    client.Connect();
+                }
+                catch
+                {
+                    // Not started: a later Start() tries again.
+                    client.DataArrived -= ClientDataArrivedEventHandler;
+                    client.Dispose();
+                    client = null;
+                    _ = Interlocked.Exchange(ref started, 0);
+                    throw;
+                }
             }
         }
 

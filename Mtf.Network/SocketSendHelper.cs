@@ -7,6 +7,10 @@ namespace Mtf.Network
 {
     public static class SocketSendHelper
     {
+        /// <summary>
+        /// Sends the data; the task gives false if the connection is closed or broken. It never fails: it may run in an
+        /// I/O completion callback, where an exception would end the process.
+        /// </summary>
         private static Task<bool> SendInternalAsync(Socket socket, byte[] data)
         {
             var tcs = new TaskCompletionSource<bool>();
@@ -17,16 +21,25 @@ namespace Mtf.Network
             void CompletedHandler(object s, SocketAsyncEventArgs e)
             {
                 args.Completed -= CompletedHandler;
-                args.Dispose();
                 var ok = e.SocketError == SocketError.Success && e.BytesTransferred == data.Length;
-                tcs.SetResult(ok);
+                args.Dispose();
+                _ = tcs.TrySetResult(ok);
             }
 
             args.Completed += CompletedHandler;
 
-            if (!socket.SendAsync(args))
+            try
             {
-                CompletedHandler(socket, args);
+                if (!socket.SendAsync(args))
+                {
+                    CompletedHandler(socket, args);
+                }
+            }
+            catch (Exception ex) when (ex is ObjectDisposedException || ex is SocketException || ex is InvalidOperationException)
+            {
+                args.Completed -= CompletedHandler;
+                args.Dispose();
+                _ = tcs.TrySetResult(false);
             }
 
             return tcs.Task;
@@ -85,34 +98,36 @@ namespace Mtf.Network
             void CompletedHandler(object s, SocketAsyncEventArgs e)
             {
                 args.Completed -= CompletedHandler;
+                var ok = e.SocketError == SocketError.Success && e.BytesTransferred == bytes.Length;
                 args.Dispose();
 
-                if (e.SocketError == SocketError.Success && e.BytesTransferred == bytes.Length)
+                if (ok && appendNewLine)
                 {
-                    if (appendNewLine)
-                    {
-                        var newLineBytes = encoding.GetBytes(Environment.NewLine);
-                        SendInternalAsync(socket, newLineBytes).ContinueWith(t =>
-                        {
-                            tcs.SetResult(t.Result);
-                        }, TaskScheduler.Default);
-                    }
-                    else
-                    {
-                        tcs.SetResult(true);
-                    }
+                    // This may run in an I/O completion callback: nothing here may throw.
+                    var newLineBytes = encoding.GetBytes(Environment.NewLine);
+                    _ = SendInternalAsync(socket, newLineBytes).ContinueWith(t => tcs.TrySetResult(t.Status == TaskStatus.RanToCompletion && t.Result), TaskScheduler.Default);
                 }
                 else
                 {
-                    tcs.SetResult(false);
+                    _ = tcs.TrySetResult(ok);
                 }
             }
 
             args.Completed += CompletedHandler;
 
-            if (!socket.SendAsync(args))
+            try
             {
-                CompletedHandler(socket, args);
+                if (!socket.SendAsync(args))
+                {
+                    CompletedHandler(socket, args);
+                }
+            }
+            catch (Exception ex) when (ex is ObjectDisposedException || ex is SocketException || ex is InvalidOperationException)
+            {
+                // Closed meanwhile.
+                args.Completed -= CompletedHandler;
+                args.Dispose();
+                _ = tcs.TrySetResult(false);
             }
 
             return tcs.Task;

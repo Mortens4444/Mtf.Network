@@ -48,6 +48,7 @@ Initializes a new instance of the `Client` class and sets up a socket for commun
 |---------------------------|----------|----------------------------------------------------------|
 | **`ServerHostnameOrIPAddress`** | `string` | The server's hostname or IP address.                     |
 | **`ListenerPortOfClient`**      | `int`    | The local port used by the client for communication.      |
+| **`IsConnected`**               | `bool`   | Whether the connection is open. False after the server closed it or it broke, also when `Socket.Connected` still says true. |
 
 ---
 
@@ -56,7 +57,10 @@ Initializes a new instance of the `Client` class and sets up a socket for commun
 #### Connection Management
 
 - **`Connect()`**  
-  Establishes a connection to the server using the provided hostname and port. Throws a `ConnectionFailedException` if the connection cannot be established within the specified timeout.
+  Establishes a connection to the server using the provided hostname and port. Throws a `ConnectionFailedException` if the connection cannot be established within the specified timeout. It can be called again after a failed attempt, after `Disconnect()`, and after the server closed the connection or it broke: each attempt starts on a new socket.
+
+- **`Disconnect()`**  
+  Closes the connection, also one the server has closed already.
 
 #### Message Handling
 
@@ -128,6 +132,10 @@ class Program
     }
 }
 ```
+
+### Server: clients that stop reading
+
+`Server.ClientSendTimeout` (default 30 000 ms) limits how long a send to one client may block. A client that stops reading is disconnected when it runs out, so it cannot hold up the sends to the other clients (`SendBytesToAllClients`, `SendMessageToAllClients`, `SendFilesToAllClients`). Zero or less: no limit. A send that fails for another reason, e.g. data the client's cipher cannot encrypt, is reported through `ErrorOccurred` and the client stays connected; so does an exception thrown by a `DataArrived` handler.
 
 ### Screen streaming over a slow network
 

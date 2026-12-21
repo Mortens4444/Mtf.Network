@@ -92,6 +92,63 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
+        public void HeldBackDataIsNotJoinedWithTheNextRead()
+        {
+            // Each read may have been encrypted on its own: joined, neither could be decrypted.
+            var first = Concat(Encoding.UTF8.GetBytes("abc"), new byte[] { FileTransferProtocol.Magic[0] });
+            var second = Encoding.UTF8.GetBytes("def");
+            var harness = new ReceiverHarness(Path.Combine(rootDirectory, "received"));
+
+            harness.Process(first);
+            harness.Process(second);
+
+            Assert.That(harness.DataPieces, Is.EqualTo(new[] { first, second }));
+            Assert.That(harness.Receiver.IsIdle, Is.True);
+        }
+
+        [Test]
+        public void HeldBackBeginningOfAFrameIsCompletedByTheNextRead()
+        {
+            var transfer = BuildTransfer(null, new[] { "a.txt" }, new[] { Encoding.UTF8.GetBytes("a") });
+            var harness = new ReceiverHarness(Path.Combine(rootDirectory, "received"));
+
+            harness.Process(Concat(Encoding.UTF8.GetBytes("abc"), Slice(transfer, 0, 3)));
+            harness.Process(Slice(transfer, 3, transfer.Length - 3));
+
+            Assert.That(harness.Errors, Is.Empty);
+            Assert.That(harness.DataPieces, Is.EqualTo(new[] { Encoding.UTF8.GetBytes("abc") }));
+            Assert.That(harness.Files, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void HeaderAloneDoesNotAllocateTheAnnouncedBody()
+        {
+            var header = Concat(FileTransferProtocol.Magic, BitConverter.GetBytes(FileTransferProtocol.MaxBodyLength));
+            var harness = new ReceiverHarness(Path.Combine(rootDirectory, "received"));
+
+            harness.Process(Concat(header, new byte[10]));
+
+            var body = (byte[])typeof(FileTransferReceiver).GetField("frameBody", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(harness.Receiver);
+            Assert.That(body.Length, Is.LessThanOrEqualTo(128 * 1024));
+        }
+
+        [Test]
+        public void TooManyFilesInProgressAreRejected()
+        {
+            var harness = new ReceiverHarness(Path.Combine(rootDirectory, "received"));
+            var id = Guid.NewGuid();
+            for (var i = 0; i <= FileTransferProtocol.MaxIncomingFiles; i++)
+            {
+                harness.Process(FileTransferProtocol.CreateStartFrame(id, i, FileTransferProtocol.MaxIncomingFiles + 1, 10, $"f{i}.txt", null, null));
+            }
+
+            Assert.That(harness.Errors, Has.Count.EqualTo(1));
+            Assert.That(harness.Errors[0], Is.InstanceOf<InvalidDataException>());
+            Assert.That(Directory.GetFiles(Path.Combine(rootDirectory, "received"), "*.part"), Has.Length.EqualTo(FileTransferProtocol.MaxIncomingFiles));
+            harness.Receiver.Close(false);
+        }
+
+        [Test]
         public void MagicFollowedByAnInvalidLengthIsOrdinaryData()
         {
             var data = Concat(Encoding.UTF8.GetBytes("x"), FileTransferProtocol.Magic, new byte[] { 0, 0, 0, 0 }, Encoding.UTF8.GetBytes("y"));

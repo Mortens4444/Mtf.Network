@@ -15,5 +15,10 @@
         public const int ImageBufferSize = 409600;
 
         public const int ScreenSendDelayMs = 200;
+
+        /// <summary>
+        /// How long (ms) a send to one client of a server may block before that client is disconnected.
+        /// </summary>
+        public const int ClientSendTimeout = 30 * 1000;
     }
 }
