@@ -95,6 +95,7 @@ namespace Mtf.Network.Test
             chkUseEncrypt = new CheckBox();
             lblServer = new Label();
             btnSendToClient = new Button();
+            btnSendFilesToClients = new Button();
             label7 = new Label();
             rtbSendToClient = new RichTextBox();
             btnStopServer = new Button();
@@ -108,6 +109,7 @@ namespace Mtf.Network.Test
             chkClientUseEnrypt2 = new CheckBox();
             chkClientUseEnrypt = new CheckBox();
             btnSendToServer2 = new Button();
+            btnSendFilesToServer2 = new Button();
             label24 = new Label();
             rtbClientSend2 = new RichTextBox();
             label25 = new Label();
@@ -124,6 +126,7 @@ namespace Mtf.Network.Test
             tbServerAddress = new TextBox();
             label3 = new Label();
             btnSendToServer = new Button();
+            btnSendFilesToServer = new Button();
             rtbClientReceived = new RichTextBox();
             tabPage3 = new TabPage();
             btnSendFtpCommand = new Button();
@@ -273,6 +276,7 @@ namespace Mtf.Network.Test
             panel1.Controls.Add(chkUseEncrypt);
             panel1.Controls.Add(lblServer);
             panel1.Controls.Add(btnSendToClient);
+            panel1.Controls.Add(btnSendFilesToClients);
             panel1.Controls.Add(label7);
             panel1.Controls.Add(rtbSendToClient);
             panel1.Controls.Add(btnStopServer);
@@ -315,6 +319,17 @@ namespace Mtf.Network.Test
             btnSendToClient.Text = "Send";
             btnSendToClient.UseVisualStyleBackColor = true;
             btnSendToClient.Click += BtnSendToClient_Click;
+            // 
+            // btnSendFilesToClients
+            // 
+            btnSendFilesToClients.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            btnSendFilesToClients.Location = new Point(656, 176);
+            btnSendFilesToClients.Name = "btnSendFilesToClients";
+            btnSendFilesToClients.Size = new Size(75, 23);
+            btnSendFilesToClients.TabIndex = 11;
+            btnSendFilesToClients.Text = "Send files";
+            btnSendFilesToClients.UseVisualStyleBackColor = true;
+            btnSendFilesToClients.Click += BtnSendFilesToClients_Click;
             // 
             // label7
             // 
@@ -413,6 +428,7 @@ namespace Mtf.Network.Test
             panel2.Controls.Add(chkClientUseEnrypt2);
             panel2.Controls.Add(chkClientUseEnrypt);
             panel2.Controls.Add(btnSendToServer2);
+            panel2.Controls.Add(btnSendFilesToServer2);
             panel2.Controls.Add(label24);
             panel2.Controls.Add(rtbClientSend2);
             panel2.Controls.Add(label25);
@@ -429,6 +445,7 @@ namespace Mtf.Network.Test
             panel2.Controls.Add(tbServerAddress);
             panel2.Controls.Add(label3);
             panel2.Controls.Add(btnSendToServer);
+            panel2.Controls.Add(btnSendFilesToServer);
             panel2.Controls.Add(rtbClientReceived);
             panel2.Dock = DockStyle.Fill;
             panel2.Location = new Point(3, 3);
@@ -466,6 +483,17 @@ namespace Mtf.Network.Test
             btnSendToServer2.Text = "Send";
             btnSendToServer2.UseVisualStyleBackColor = true;
             btnSendToServer2.Click += BtnSendToServer2_Click;
+            // 
+            // btnSendFilesToServer2
+            // 
+            btnSendFilesToServer2.Anchor = AnchorStyles.Bottom | AnchorStyles.Right;
+            btnSendFilesToServer2.Location = new Point(648, 346);
+            btnSendFilesToServer2.Name = "btnSendFilesToServer2";
+            btnSendFilesToServer2.Size = new Size(75, 23);
+            btnSendFilesToServer2.TabIndex = 20;
+            btnSendFilesToServer2.Text = "Send files";
+            btnSendFilesToServer2.UseVisualStyleBackColor = true;
+            btnSendFilesToServer2.Click += BtnSendFilesToServer2_Click;
             // 
             // label24
             // 
@@ -614,6 +642,17 @@ namespace Mtf.Network.Test
             btnSendToServer.Text = "Send";
             btnSendToServer.UseVisualStyleBackColor = true;
             btnSendToServer.Click += BtnSendToServer_Click;
+            // 
+            // btnSendFilesToServer
+            // 
+            btnSendFilesToServer.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            btnSendFilesToServer.Location = new Point(239, 346);
+            btnSendFilesToServer.Name = "btnSendFilesToServer";
+            btnSendFilesToServer.Size = new Size(75, 23);
+            btnSendFilesToServer.TabIndex = 21;
+            btnSendFilesToServer.Text = "Send files";
+            btnSendFilesToServer.UseVisualStyleBackColor = true;
+            btnSendFilesToServer.Click += BtnSendFilesToServer_Click;
             // 
             // rtbClientReceived
             // 
@@ -1575,6 +1614,7 @@ namespace Mtf.Network.Test
         private TextBox tbServerAddress;
         private Label label3;
         private Button btnSendToServer;
+        private Button btnSendFilesToServer;
         private RichTextBox rtbClientReceived;
         private Label label4;
         private NumericUpDown nudServerPort;
@@ -1582,6 +1622,7 @@ namespace Mtf.Network.Test
         private RichTextBox rtbClientSend;
         private Label label5;
         private Button btnSendToClient;
+        private Button btnSendFilesToClients;
         private Label label7;
         private RichTextBox rtbSendToClient;
         private TabPage tabPage3;
@@ -1658,6 +1699,7 @@ namespace Mtf.Network.Test
         private Label label27;
         private RichTextBox rtbClientReceived2;
         private Button btnSendToServer2;
+        private Button btnSendFilesToServer2;
         private Label lblServer;
         private TabPage tabPage12;
         private Button btnSunellCameraTest;

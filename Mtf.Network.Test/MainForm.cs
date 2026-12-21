@@ -29,6 +29,8 @@ namespace Mtf.Network.Test
         private VncServer vncServer;
         private VncClient vncClient;
 
+        private static readonly string ReceivedFilesRoot = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ReceivedFiles");
+
         public MainForm()
         {
             InitializeComponent();
@@ -48,9 +50,13 @@ namespace Mtf.Network.Test
                         RsaKeyGenerator.GenerateKeyFiles("key.xml", "public_key.xml", 2048, true);
                     }
                     var ciphers = chkUseEncrypt.Checked ? new ICipher[] { new CaesarCipher(1), new RsaCipher("key.xml", true) } : Array.Empty<ICipher>();
-                    server = new Server(listenerPort: (ushort)nudServerListeningPort.Value, ciphers: ciphers);
+                    server = new Server(listenerPort: (ushort)nudServerListeningPort.Value, ciphers: ciphers)
+                    {
+                        ReceivedFilesDirectory = Path.Combine(ReceivedFilesRoot, "Server")
+                    };
                     server.ErrorOccurred += Server_ErrorOccurred;
                     server.DataArrived += DataArrivedEventHandler;
+                    server.FileReceived += (s, args) => AppendFileReceived(rtbServerReceivedMessages, args);
                     server.Start();
                     lblServer.Text = server.ToString();
                     btnStopServer.Enabled = true;
@@ -125,14 +131,7 @@ namespace Mtf.Network.Test
         {
             try
             {
-                if (client == null)
-                {
-                    var ciphers = chkClientUseEnrypt.Checked ? new ICipher[] { new CaesarCipher(1), new RsaCipher("key.xml", true) } : Array.Empty<ICipher>();
-                    client = new Client(tbServerAddress.Text, (ushort)nudServerPort.Value, ciphers: ciphers);
-                    client.DataArrived += ClientDataArrivedEventHandler;
-                }
-                client.Connect();
-                client.Send(rtbClientSend.Text);
+                GetConnectedClient().Send(rtbClientSend.Text);
                 rtbClientSend.Text = String.Empty;
             }
             catch (Exception ex)
@@ -146,20 +145,141 @@ namespace Mtf.Network.Test
         {
             try
             {
-                if (client2 == null)
-                {
-                    var ciphers = chkClientUseEnrypt2.Checked ? new ICipher[] { new CaesarCipher(1), new RsaCipher("key.xml", true) } : Array.Empty<ICipher>();
-                    client2 = new Client(tbServerAddress.Text, (ushort)nudServerPort2.Value, ciphers: ciphers);
-                    client2.DataArrived += ClientDataArrivedEventHandler2;
-                }
-                client2.Connect();
-                client2.Send(rtbClientSend2.Text);
+                GetConnectedClient2().Send(rtbClientSend2.Text);
                 rtbClientSend2.Text = String.Empty;
             }
             catch (Exception ex)
             {
                 ErrorBox.Show(ex);
             }
+        }
+
+        private Client GetConnectedClient()
+        {
+            if (client == null)
+            {
+                client = CreateClient(tbServerAddress.Text, nudServerPort, chkClientUseEnrypt, "Client1", rtbClientReceived);
+                client.DataArrived += ClientDataArrivedEventHandler;
+            }
+            client.Connect();
+            return client;
+        }
+
+        private Client GetConnectedClient2()
+        {
+            if (client2 == null)
+            {
+                client2 = CreateClient(tbServerAddress2.Text, nudServerPort2, chkClientUseEnrypt2, "Client2", rtbClientReceived2);
+                client2.DataArrived += ClientDataArrivedEventHandler2;
+            }
+            client2.Connect();
+            return client2;
+        }
+
+        private Client CreateClient(string serverAddress, NumericUpDown port, CheckBox useEncrypt, string name, RichTextBox output)
+        {
+            var ciphers = useEncrypt.Checked ? new ICipher[] { new CaesarCipher(1), new RsaCipher("key.xml", true) } : Array.Empty<ICipher>();
+            var result = new Client(serverAddress, (ushort)port.Value, ciphers: ciphers)
+            {
+                ReceivedFilesDirectory = Path.Combine(ReceivedFilesRoot, name)
+            };
+            result.FileReceived += (s, e) => AppendFileReceived(output, e);
+            result.ErrorOccurred += (s, e) => AppendLine(output, $"[Error] {e.Exception.Message}");
+            return result;
+        }
+
+        private async void BtnSendFilesToClients_Click(object sender, EventArgs e)
+        {
+            try
+            {
+                var runningServer = server;
+                if (runningServer == null)
+                {
+                    ErrorBox.Show("Server is not running", "Start the server first.");
+                    return;
+                }
+
+                var files = SelectFilesToSend();
+                if (files != null)
+                {
+                    await SendFilesAsync(btnSendFilesToClients, () => runningServer.SendFilesToAllClients(files));
+                }
+            }
+            catch (Exception ex)
+            {
+                ErrorBox.Show(ex);
+            }
+        }
+
+        private async void BtnSendFilesToServer_Click(object sender, EventArgs e)
+        {
+            try
+            {
+                var files = SelectFilesToSend();
+                if (files != null)
+                {
+                    var connectedClient = GetConnectedClient();
+                    await SendFilesAsync(btnSendFilesToServer, () => connectedClient.SendFiles(files));
+                }
+            }
+            catch (Exception ex)
+            {
+                ErrorBox.Show(ex);
+            }
+        }
+
+        private async void BtnSendFilesToServer2_Click(object sender, EventArgs e)
+        {
+            try
+            {
+                var files = SelectFilesToSend();
+                if (files != null)
+                {
+                    var connectedClient = GetConnectedClient2();
+                    await SendFilesAsync(btnSendFilesToServer2, () => connectedClient.SendFiles(files));
+                }
+            }
+            catch (Exception ex)
+            {
+                ErrorBox.Show(ex);
+            }
+        }
+
+        private static string[] SelectFilesToSend()
+        {
+            using (var dialog = new OpenFileDialog { Multiselect = true, Title = "Select the files to send" })
+            {
+                return dialog.ShowDialog() == DialogResult.OK ? dialog.FileNames : null;
+            }
+        }
+
+        /// <summary>
+        /// Sends on a worker thread, so the window keeps responding while large files are being sent.
+        /// </summary>
+        private static async Task SendFilesAsync(Button button, Func<bool> send)
+        {
+            button.Enabled = false;
+            try
+            {
+                if (!await Task.Run(send))
+                {
+                    ErrorBox.Show("Sending files failed", "The connection is not open.");
+                }
+            }
+            finally
+            {
+                button.Enabled = true;
+            }
+        }
+
+        private void AppendFileReceived(RichTextBox output, FileReceivedEventArgs e)
+        {
+            AppendLine(output, $"[File {e.FileIndex + 1}/{e.FileCount}] {e.FileName} ({e.Length} bytes) saved to {e.FilePath}");
+        }
+
+        private void AppendLine(RichTextBox output, string text)
+        {
+            BeginInvoke((Action)(() => output.AppendText($"{Environment.NewLine}{text}{Environment.NewLine}")));
         }
 
         private void ClientDataArrivedEventHandler(object sender, DataArrivedEventArgs e)
