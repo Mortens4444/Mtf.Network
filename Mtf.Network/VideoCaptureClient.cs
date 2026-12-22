@@ -2,9 +2,11 @@
 using Mtf.Network.EventArg;
 using Mtf.Network.Services;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.Sockets;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Mtf.Network
 {
@@ -22,6 +24,22 @@ namespace Mtf.Network
         /// </summary>
         public int MaxFrameLength { get; set; } = 64 * 1024 * 1024;
 
+        /// <summary>
+        /// The password of the server (<see cref="ImageCaptureServer.Password"/>); see <see cref="Client.Password"/>.
+        /// Set it before <see cref="Start"/>.
+        /// </summary>
+        public string Password { get; set; }
+
+        /// <summary>
+        /// Whether the connection is wrapped in TLS; see <see cref="Client.UseTls"/>. Set it before <see cref="Start"/>.
+        /// </summary>
+        public bool UseTls { get; set; }
+
+        /// <summary>
+        /// The SHA-256 hash of the server's certificate; see <see cref="Client.TlsServerCertificateHash"/>.
+        /// </summary>
+        public string TlsServerCertificateHash { get; set; }
+
         private readonly string serverIp;
         private readonly ushort serverPort;
         private readonly AddressFamily addressFamily;
@@ -34,6 +52,11 @@ namespace Mtf.Network
         /// </summary>
         internal const int ReadSize = 64 * 1024;
 
+        /// <summary>
+        /// Guards the buffer and the positions in it: Stop() resets them while the receiving thread of the stopped
+        /// connection may still be parsing.
+        /// </summary>
+        private readonly object bufferLock = new object();
         private MemoryStream receiveBuffer;
         private long processedPosition;
 
@@ -90,7 +113,10 @@ namespace Mtf.Network
                 client = new Client(serverIp, serverPort, addressFamily, socketType, protocolType, ciphers)
                 {
                     Timeout = timeout,
-                    BufferSize = ReadSize
+                    BufferSize = ReadSize,
+                    Password = Password,
+                    UseTls = UseTls,
+                    TlsServerCertificateHash = TlsServerCertificateHash
                 };
                 client.DataArrived += ClientDataArrivedEventHandler;
                 SocketConfigurator.SetBufferSize(client.Socket, BufferSize);
@@ -110,29 +136,44 @@ namespace Mtf.Network
             }
         }
 
+        /// <summary>
+        /// Closes the connection without waiting for its receiving thread to end: the caller may be what that thread
+        /// waits for (a <see cref="FrameArrived"/> handler, or a UI thread that such a handler Invokes).
+        /// </summary>
         public void Stop()
         {
-            if (client != null && Interlocked.Exchange(ref started, 0) == 1)
+            var stopped = client != null && Interlocked.Exchange(ref started, 0) == 1 ? Interlocked.Exchange(ref client, null) : null;
+            if (stopped != null)
             {
-                client.DataArrived -= ClientDataArrivedEventHandler;
-                client.Disconnect();
-                client.Dispose();
-                client = null;
+                stopped.DataArrived -= ClientDataArrivedEventHandler;
+                stopped.Disconnect();
+
+                // Disposing waits (with a timeout) for the receiving thread.
+                _ = Task.Run(() => stopped.Dispose());
             }
 
-            receiveBuffer?.Dispose();
-            receiveBuffer = new MemoryStream(BufferSize);
-            processedPosition = 0;
-            pngEndSearchPosition = 0;
+            lock (bufferLock)
+            {
+                receiveBuffer?.Dispose();
+                receiveBuffer = new MemoryStream(BufferSize);
+                processedPosition = 0;
+                pngEndSearchPosition = 0;
+            }
         }
 
         private void ClientDataArrivedEventHandler(object sender, DataArrivedEventArgs e)
         {
-            ProcessReceivedBytes(e.Data);
+            // Data of a connection already stopped does not belong to the current one.
+            if (ReferenceEquals(sender, Volatile.Read(ref client)))
+            {
+                ProcessReceivedBytes(e.Data);
+            }
         }
 
         /// <summary>
         /// Appends what the connection delivered and raises <see cref="FrameArrived"/> for every frame completed by it.
+        /// The events are raised outside the lock of the buffer, so a handler that waits for Stop() (or for a thread that
+        /// calls it) cannot block it.
         /// </summary>
         internal void ProcessReceivedBytes(byte[] data)
         {
@@ -141,23 +182,40 @@ namespace Mtf.Network
                 return;
             }
 
-            try
+            // Completed frames (byte[]) and errors (Exception), in the order they were found.
+            var found = new List<object>();
+            lock (bufferLock)
             {
-                var originalPosition = receiveBuffer.Position;
-                _ = receiveBuffer.Seek(0, SeekOrigin.End);
-                receiveBuffer.Write(data, 0, data.Length);
-                receiveBuffer.Position = originalPosition;
+                try
+                {
+                    var originalPosition = receiveBuffer.Position;
+                    _ = receiveBuffer.Seek(0, SeekOrigin.End);
+                    receiveBuffer.Write(data, 0, data.Length);
+                    receiveBuffer.Position = originalPosition;
 
-                ProcessBuffer();
+                    ProcessBuffer(found);
+                }
+                catch (Exception ex)
+                {
+                    found.Add(ex);
+                    CompactBuffer(receiveBuffer.Length);
+                }
             }
-            catch (Exception ex)
+
+            foreach (var item in found)
             {
-                OnErrorOccurred(ex);
-                CompactBuffer(receiveBuffer.Length);
+                if (item is byte[] frame)
+                {
+                    OnFrameArrived(frame);
+                }
+                else
+                {
+                    OnErrorOccurred((Exception)item);
+                }
             }
         }
 
-        private void ProcessBuffer()
+        private void ProcessBuffer(List<object> found)
         {
             var buffer = receiveBuffer.GetBuffer();
             var bufferLength = receiveBuffer.Length;
@@ -184,7 +242,7 @@ namespace Mtf.Network
                     var frameLength = FrameDecoder.GetWebPLength(buffer, (int)start, (int)(bufferLength - start));
                     if (frameLength < FrameDecoder.WebPHeaderSize || frameLength > MaxFrameLength)
                     {
-                        OnErrorOccurred(new InvalidDataException($"Invalid WebP frame length {frameLength} at position {start}."));
+                        found.Add(new InvalidDataException($"Invalid WebP frame length {frameLength} at position {start}."));
                         processedPosition = start + RiffSignature.Length;
                         continue;
                     }
@@ -203,7 +261,7 @@ namespace Mtf.Network
                     {
                         if (bufferLength - start > MaxFrameLength)
                         {
-                            OnErrorOccurred(new InvalidDataException($"The PNG frame at position {start} has no end within {MaxFrameLength} bytes."));
+                            found.Add(new InvalidDataException($"The PNG frame at position {start} has no end within {MaxFrameLength} bytes."));
                             processedPosition = start + PngSignature.Length;
                             pngEndSearchPosition = 0;
                             continue;
@@ -222,7 +280,7 @@ namespace Mtf.Network
                 var frameData = new byte[length];
                 Buffer.BlockCopy(buffer, (int)start, frameData, 0, (int)length);
                 processedPosition = frameEnd;
-                OnFrameArrived(frameData);
+                found.Add(frameData);
             }
 
             CompactBuffer(processedPosition);
@@ -364,7 +422,10 @@ namespace Mtf.Network
                 if (disposing)
                 {
                     Stop();
-                    receiveBuffer?.Dispose();
+                    lock (bufferLock)
+                    {
+                        receiveBuffer?.Dispose();
+                    }
                 }
                 disposed = true;
             }

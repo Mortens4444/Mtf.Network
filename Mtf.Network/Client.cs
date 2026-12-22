@@ -21,6 +21,11 @@ namespace Mtf.Network
 
         private Task receiverTask;
 
+        /// <summary>
+        /// The thread of the latest receiver.
+        /// </summary>
+        private int receiverThreadId;
+
         private FileTransferReceiver currentFileReceiver;
 
         /// <summary>
@@ -75,6 +80,12 @@ namespace Mtf.Network
         public bool ExchangeAsymmetricKeys { get; set; } = true;
 
         public string ServerHostnameOrIPAddress { get; set; }
+
+        /// <summary>
+        /// The password of the server (<see cref="Server.Password"/>). Connect() proves that it knows it before anything
+        /// else is sent; the password itself does not go over the network. Null or empty: the server has no password.
+        /// </summary>
+        public string Password { get; set; }
 
         /// <summary>
         /// Whether Connect() wraps the connection in TLS, so that nobody between the client and the server can read or
@@ -135,12 +146,19 @@ namespace Mtf.Network
                 {
                     AuthenticateTls();
                 }
+                if (!String.IsNullOrEmpty(Password))
+                {
+                    AuthenticateWithPassword();
+                }
 
                 var socket = Socket;
                 var fileReceiver = new FileTransferReceiver(this, socket);
                 currentFileReceiver = fileReceiver;
                 var cancellationToken = CancellationTokenSource.Token;
-                receiverTask = Task.Run(() => Receiver(socket, keyExchange, fileReceiver, cancellationToken), cancellationToken);
+
+                // The receiver blocks in Receive() for the whole connection: a thread of its own, not one of the thread
+                // pool, which would run out of threads with several connections.
+                receiverTask = Task.Factory.StartNew(() => Receiver(socket, keyExchange, fileReceiver, cancellationToken), cancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
                 // Don't let the caller send data until the server's public key has been received;
                 // otherwise every message would be encrypted with our own key, which the server cannot decrypt.
@@ -175,6 +193,34 @@ namespace Mtf.Network
                 throw;
             }
             RegisterTlsStream(socket, tls);
+        }
+
+        /// <summary>
+        /// Answers the password check of the server (<see cref="Server.Password"/>) before anything else is sent or read.
+        /// </summary>
+        private void AuthenticateWithPassword()
+        {
+            var socket = Socket;
+            var tls = GetTlsStream(socket);
+            try
+            {
+                // The server answers a wrong password only after a delay.
+                socket.ReceiveTimeout = Timeout + PasswordAuthentication.FailureDelayMilliseconds;
+                Func<byte[], int> read = buffer => tls == null ? socket.Receive(buffer, buffer.Length, SocketFlags.None) : tls.Read(buffer, 0, buffer.Length);
+
+                var response = PasswordAuthentication.CreateResponse(Password, PasswordAuthentication.ReadLine(read));
+                if (!Send(socket, response, false, false))
+                {
+                    throw new IOException("The connection closed during the password check.");
+                }
+                PasswordAuthentication.CheckAnswer(PasswordAuthentication.ReadLine(read));
+                socket.ReceiveTimeout = 0;
+            }
+            catch
+            {
+                AbortConnection();
+                throw;
+            }
         }
 
         private bool ValidateServerCertificate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors sslPolicyErrors)
@@ -242,7 +288,10 @@ namespace Mtf.Network
         {
             // Close the socket first: that is what unblocks the receiver's pending Socket.Receive().
             base.DisposeManagedResources();
-            if (receiverTask != null)
+
+            // Disposed from a handler of an event the receiver raised (DataArrived, ErrorOccurred): the receiver cannot
+            // end while it runs that handler, so waiting for it would only take the whole timeout.
+            if (receiverTask != null && Environment.CurrentManagedThreadId != Volatile.Read(ref receiverThreadId))
             {
                 var disposeTask = Task.WhenAny(receiverTask, Task.Delay(Constants.DisposeTimeout));
                 disposeTask.Wait();
@@ -272,6 +321,7 @@ namespace Mtf.Network
                 throw new InvalidOperationException("Socket is not initialized.");
             }
 
+            Volatile.Write(ref receiverThreadId, Environment.CurrentManagedThreadId);
             var tls = GetTlsStream(socket);
             var receiveBuffer = new byte[BufferSize];
             while (!cancellationToken.IsCancellationRequested && socket.IsSocketConnected())

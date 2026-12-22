@@ -350,6 +350,78 @@ namespace Mtf.Network.UnitTest
             }
         }
 
+        [Test]
+        public void WithPassword_OnlyClientsThatKnowItGetFrames()
+        {
+            const string password = "image test password";
+            using (var server = new ImageCaptureServer(new FixedImageSource(TestImages.WebP(16, 16)), "id") { Password = password, FPS = 10 })
+            using (var cts = new CancellationTokenSource())
+            {
+                var tcpServer = server.StartVideoCaptureServer(cts);
+                try
+                {
+                    using (var stranger = new TcpClient())
+                    {
+                        stranger.Connect("127.0.0.1", tcpServer.ListenerPortOfServer);
+                        var socket = stranger.Client;
+                        socket.ReceiveTimeout = 5000;
+                        Assert.That(PasswordAuthentication.ReadLine(buffer => socket.Receive(buffer)), Does.StartWith("MTF-AUTH-CHALLENGE "));
+
+                        // Nothing but the challenge: no frame.
+                        socket.ReceiveTimeout = 1000;
+                        var ex = Assert.Throws<SocketException>(() => socket.Receive(new byte[1024]));
+                        Assert.That(ex.SocketErrorCode, Is.EqualTo(SocketError.TimedOut));
+                    }
+
+                    using (var frameArrived = new ManualResetEventSlim(false))
+                    using (var client = new VideoCaptureClient("127.0.0.1", tcpServer.ListenerPortOfServer) { Password = password })
+                    {
+                        client.FrameArrived += (s, e) =>
+                        {
+                            e.Frame.Dispose();
+                            frameArrived.Set();
+                        };
+                        client.Start(5000);
+
+                        Assert.That(frameArrived.Wait(5000), Is.True);
+                    }
+                }
+                finally
+                {
+                    server.Stop();
+                }
+            }
+        }
+
+        [Test]
+        public void ClientThatDoesNotRead_IsDisconnectedAfterClientSendTimeout()
+        {
+            // The frames are sent asynchronously, which Socket.SendTimeout does not limit: the server enforces it itself.
+            var frame = new byte[1024 * 1024];
+            new Random(7).NextBytes(frame);
+            using (var server = new ImageCaptureServer(new FixedImageSource(frame), "id") { Compress = false, FPS = 20 })
+            using (var cts = new CancellationTokenSource())
+            {
+                var tcpServer = server.StartVideoCaptureServer(cts);
+                tcpServer.ClientSendTimeout = 1000;
+                try
+                {
+                    using (var stuck = new TcpClient())
+                    {
+                        stuck.ReceiveBufferSize = 8 * 1024;
+                        stuck.Connect("127.0.0.1", tcpServer.ListenerPortOfServer);
+                        Assert.That(SpinWait.SpinUntil(() => tcpServer.ConnectedClients.Count == 1, 5000), Is.True);
+
+                        Assert.That(SpinWait.SpinUntil(() => tcpServer.ConnectedClients.Count == 0, 10000), Is.True, "The client that does not read was not disconnected.");
+                    }
+                }
+                finally
+                {
+                    server.Stop();
+                }
+            }
+        }
+
         private sealed class CountingFrameSource : IImageSource
         {
             private readonly byte[] frame;

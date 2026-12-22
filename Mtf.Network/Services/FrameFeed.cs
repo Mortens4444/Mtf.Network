@@ -1,15 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Net.Sockets;
-using System.Threading;
+using System.Threading.Tasks;
 
 namespace Mtf.Network.Services
 {
     /// <summary>
-    /// Sends the frames of <see cref="ImageCaptureServer"/> to one client on a thread of its own. Only the newest frame
-    /// waits: a frame captured while the previous one is still on its way replaces the waiting one. A slow connection
-    /// (e.g. WiFi) therefore gets fewer frames instead of a growing delay, and it never holds up the capture or the
-    /// other clients.
+    /// Sends the frames of <see cref="ImageCaptureServer"/> to one client. Only the newest frame waits: a frame captured
+    /// while the previous one is still on its way replaces the waiting one. A slow connection (e.g. WiFi) therefore gets
+    /// fewer frames instead of a growing delay, and it never holds up the capture or the other clients. The sends are
+    /// asynchronous: no thread waits while there is nothing to send or while the client is slow to receive.
     /// </summary>
     internal sealed class FrameFeed
     {
@@ -20,16 +20,17 @@ namespace Mtf.Network.Services
 
         private readonly object sync = new object();
         private readonly Queue<byte[]> messages = new Queue<byte[]>();
-        private readonly Func<Socket, byte[], bool> send;
+        private readonly Func<Socket, byte[], Task<bool>> send;
         private readonly Action<FrameFeed, Exception> failed;
         private byte[] waitingFrame;
         private long skippedFrames;
+        private bool sending;
         private bool stopped;
 
         /// <param name="socket">The client's connection.</param>
         /// <param name="send">Sends bytes to the client; false or an exception: the connection is broken.</param>
-        /// <param name="failed">Called once, on the feed's thread, when sending failed (the exception is null when send returned false).</param>
-        public FrameFeed(Socket socket, Func<Socket, byte[], bool> send, Action<FrameFeed, Exception> failed)
+        /// <param name="failed">Called once, on a thread pool thread, when sending failed (the exception is null when send returned false).</param>
+        public FrameFeed(Socket socket, Func<Socket, byte[], Task<bool>> send, Action<FrameFeed, Exception> failed)
         {
             Socket = socket ?? throw new ArgumentNullException(nameof(socket));
             this.send = send ?? throw new ArgumentNullException(nameof(send));
@@ -52,26 +53,20 @@ namespace Mtf.Network.Services
             }
         }
 
-        public void Start()
-        {
-            var thread = new Thread(Run)
-            {
-                IsBackground = true,
-                Name = "ImageCaptureServer frame feed"
-            };
-            thread.Start();
-        }
-
         public void PostFrame(byte[] frame)
         {
             lock (sync)
             {
+                if (stopped)
+                {
+                    return;
+                }
                 if (waitingFrame != null)
                 {
                     skippedFrames++;
                 }
                 waitingFrame = frame;
-                Monitor.Pulse(sync);
+                StartSendingIfIdle();
             }
         }
 
@@ -79,11 +74,12 @@ namespace Mtf.Network.Services
         {
             lock (sync)
             {
-                if (messages.Count < MaxWaitingMessages)
+                if (stopped || messages.Count >= MaxWaitingMessages)
                 {
-                    messages.Enqueue(message);
-                    Monitor.Pulse(sync);
+                    return;
                 }
+                messages.Enqueue(message);
+                StartSendingIfIdle();
             }
         }
 
@@ -97,23 +93,33 @@ namespace Mtf.Network.Services
                 stopped = true;
                 waitingFrame = null;
                 messages.Clear();
-                Monitor.PulseAll(sync);
             }
         }
 
-        private void Run()
+        /// <summary>
+        /// Starts sending what waits unless a send is in progress already (it sends what waits when it is done). Called
+        /// in the lock. The sending starts on a thread pool thread: the poster (the capture loop) does not wait for the
+        /// encryption, nor for a send that completes at once.
+        /// </summary>
+        private void StartSendingIfIdle()
+        {
+            if (!sending)
+            {
+                sending = true;
+                _ = Task.Run(SendWaitingAsync);
+            }
+        }
+
+        private async Task SendWaitingAsync()
         {
             while (true)
             {
                 byte[] data;
                 lock (sync)
                 {
-                    while (!stopped && waitingFrame == null && messages.Count == 0)
+                    if (stopped || (waitingFrame == null && messages.Count == 0))
                     {
-                        _ = Monitor.Wait(sync);
-                    }
-                    if (stopped)
-                    {
+                        sending = false;
                         return;
                     }
 
@@ -133,7 +139,7 @@ namespace Mtf.Network.Services
                 bool sent;
                 try
                 {
-                    sent = send(Socket, data);
+                    sent = await send(Socket, data).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -150,6 +156,8 @@ namespace Mtf.Network.Services
                             return;
                         }
                         stopped = true;
+                        waitingFrame = null;
+                        messages.Clear();
                     }
                     failed(this, error);
                     return;

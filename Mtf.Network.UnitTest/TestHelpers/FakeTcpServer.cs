@@ -1,3 +1,4 @@
+using Mtf.Network.Services;
 using System;
 using System.Net;
 using System.Net.Sockets;
@@ -27,6 +28,21 @@ namespace Mtf.Network.UnitTest.TestHelpers
                 throw new TimeoutException("No client connected within the timeout.");
             }
             acceptedSocket = listener.EndAcceptSocket(result);
+        }
+
+        /// <summary>
+        /// Plays the server's side of the password check (Server.Password) with the accepted client.
+        /// </summary>
+        /// <returns>Whether the client knew the password.</returns>
+        public bool CompletePasswordCheck(string password, int timeoutMs = 5000)
+        {
+            var authentication = new PasswordAuthentication(password);
+            var nonce = PasswordAuthentication.CreateNonce();
+            acceptedSocket.Send(authentication.CreateChallenge(nonce));
+            acceptedSocket.ReceiveTimeout = timeoutMs;
+            var accepted = authentication.Verify(nonce, PasswordAuthentication.ReadLine(buffer => acceptedSocket.Receive(buffer)));
+            acceptedSocket.Send(accepted ? PasswordAuthentication.Accepted : PasswordAuthentication.Rejected);
+            return accepted;
         }
 
         public string ReceiveText(int timeoutMs = 5000)

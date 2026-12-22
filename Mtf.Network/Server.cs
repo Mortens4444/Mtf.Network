@@ -15,6 +15,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
@@ -48,9 +49,34 @@ namespace Mtf.Network
         private readonly ConcurrentDictionary<Socket, FileTransferReceiver> fileReceivers = new ConcurrentDictionary<Socket, FileTransferReceiver>();
 
         /// <summary>
-        /// Clients whose TLS handshake is still running: they are not in <see cref="ConnectedClients"/> yet.
+        /// The password every client must know: a client that does not prove it (see <see cref="Client.Password"/>) within
+        /// <see cref="AuthenticationTimeout"/> is disconnected without ever getting into <see cref="ConnectedClients"/>, so
+        /// nothing is sent to it and nothing it sends is processed. The password itself does not go over the network.
+        /// Null or empty: no password. It applies to the connections accepted after it is set.
         /// </summary>
-        private readonly ConcurrentDictionary<Socket, byte> clientsInTlsHandshake = new ConcurrentDictionary<Socket, byte>();
+        public string Password
+        {
+            get => password;
+            set
+            {
+                // The key is derived here, once, and not for every client.
+                passwordAuthentication = String.IsNullOrEmpty(value) ? null : new PasswordAuthentication(value);
+                password = value;
+            }
+        }
+
+        /// <summary>
+        /// How long (ms) a client may take to answer the password check of <see cref="Password"/>.
+        /// </summary>
+        public int AuthenticationTimeout { get; set; } = PasswordAuthentication.DefaultTimeoutMilliseconds;
+
+        private string password;
+        private volatile PasswordAuthentication passwordAuthentication;
+
+        /// <summary>
+        /// Clients whose TLS handshake or password check is still running: they are not in <see cref="ConnectedClients"/> yet.
+        /// </summary>
+        private readonly ConcurrentDictionary<Socket, byte> clientsInHandshake = new ConcurrentDictionary<Socket, byte>();
 
         /// <summary>
         /// The beginnings of public key frames whose end has not arrived yet.
@@ -275,6 +301,11 @@ namespace Mtf.Network
         {
             try
             {
+                if (!await AuthenticateClientAsync(clientSocket, null, cts).ConfigureAwait(false))
+                {
+                    return;
+                }
+
                 var fileReceiver = AddClient(clientSocket, cts);
                 if (fileReceiver == null)
                 {
@@ -284,7 +315,16 @@ namespace Mtf.Network
                 var buffer = new byte[Constants.MaxBufferSize];
                 while (true)
                 {
-                    var count = await ReceiveAsync(clientSocket, buffer).ConfigureAwait(false);
+                    var read = ReceiveAsync(clientSocket, buffer);
+
+                    // The last read may have ended with the beginning of a file transfer frame: it is passed on as data
+                    // if the rest does not follow soon. Waiting with Socket.Poll() would hold a thread pool thread.
+                    if (fileReceiver.HasUndecidedTail && await Task.WhenAny(read, Task.Delay(FileTransferProtocol.UndecidedTailWaitMilliseconds)).ConfigureAwait(false) != read)
+                    {
+                        fileReceiver.Flush();
+                    }
+
+                    var count = await read.ConfigureAwait(false);
                     if (count == 0)
                     {
                         // The client closed the connection.
@@ -293,7 +333,6 @@ namespace Mtf.Network
                     }
 
                     HandleReceivedBytes(clientSocket, fileReceiver, ByteArray.Slice(buffer, 0, count));
-                    CompleteUndecidedTail(clientSocket, fileReceiver);
                 }
             }
             catch (Exception ex)
@@ -312,7 +351,7 @@ namespace Mtf.Network
         private async Task ServeTlsClientAsync(Socket clientSocket, X509Certificate2 certificate, CancellationTokenSource cts)
         {
             SslStream tls = null;
-            clientsInTlsHandshake[clientSocket] = 0;
+            clientsInHandshake[clientSocket] = 0;
             try
             {
                 tls = new SslStream(new NetworkStream(clientSocket, false), false);
@@ -340,12 +379,17 @@ namespace Mtf.Network
             }
             finally
             {
-                _ = clientsInTlsHandshake.TryRemove(clientSocket, out _);
+                _ = clientsInHandshake.TryRemove(clientSocket, out _);
             }
 
             try
             {
                 RegisterTlsStream(clientSocket, tls);
+                if (!await AuthenticateClientAsync(clientSocket, tls, cts).ConfigureAwait(false))
+                {
+                    return;
+                }
+
                 var fileReceiver = AddClient(clientSocket, cts);
                 if (fileReceiver == null)
                 {
@@ -381,6 +425,60 @@ namespace Mtf.Network
             {
                 // Closes the TLS stream too.
                 DisconnectClient(clientSocket);
+            }
+        }
+
+        /// <summary>
+        /// Runs the password check of <see cref="Password"/> with a new client (over TLS when <paramref name="tls"/> is
+        /// set). False: the client did not pass it and must be disconnected. A wrong password is reported through
+        /// ErrorOccurred and answered only after a delay, so that passwords cannot be tried quickly.
+        /// </summary>
+        private async Task<bool> AuthenticateClientAsync(Socket clientSocket, SslStream tls, CancellationTokenSource cts)
+        {
+            var authentication = passwordAuthentication;
+            if (authentication == null)
+            {
+                return true;
+            }
+
+            clientsInHandshake[clientSocket] = 0;
+            try
+            {
+                var nonce = PasswordAuthentication.CreateNonce();
+                if (!await SendNonBlockingAsync(clientSocket, authentication.CreateChallenge(nonce), false, false).ConfigureAwait(false))
+                {
+                    return false;
+                }
+
+                var readLine = PasswordAuthentication.ReadLineAsync(buffer => tls == null ? ReceiveAsync(clientSocket, buffer) : tls.ReadAsync(buffer, 0, buffer.Length));
+                if (await Task.WhenAny(readLine, Task.Delay(AuthenticationTimeout)).ConfigureAwait(false) != readLine)
+                {
+                    // Closing the connection ends the read; its failure then needs no observer.
+                    _ = readLine.ContinueWith(t => t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+                    throw new TimeoutException($"{GetEndPointText(clientSocket)} did not answer the password check within {AuthenticationTimeout} ms.");
+                }
+
+                if (authentication.Verify(nonce, await readLine.ConfigureAwait(false)))
+                {
+                    return await SendNonBlockingAsync(clientSocket, PasswordAuthentication.Accepted, false, false).ConfigureAwait(false);
+                }
+
+                OnErrorOccurred(new AuthenticationException($"{GetEndPointText(clientSocket)} gave a wrong password."));
+                await Task.Delay(PasswordAuthentication.FailureDelayMilliseconds).ConfigureAwait(false);
+                _ = await SendNonBlockingAsync(clientSocket, PasswordAuthentication.Rejected, false, false).ConfigureAwait(false);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                if (!cts.IsCancellationRequested)
+                {
+                    OnErrorOccurred(ex);
+                }
+                return false;
+            }
+            finally
+            {
+                _ = clientsInHandshake.TryRemove(clientSocket, out _);
             }
         }
 
@@ -507,7 +605,7 @@ namespace Mtf.Network
             }
             fileReceivers.Clear();
             CloseTlsStreams();
-            foreach (var client in clientsInTlsHandshake.Keys.Concat(ConnectedClients.Keys).ToList())
+            foreach (var client in clientsInHandshake.Keys.Concat(ConnectedClients.Keys).ToList())
             {
                 client.CloseSocket();
             }

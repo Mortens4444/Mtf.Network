@@ -25,9 +25,9 @@ namespace Mtf.Network.Commands
             {
                 concreteServer.SetClientPublicKey(client, rsaParams);
 
-                // Answer only the client that sent its key. This runs on that client's read callback, so
-                // a slow or broken other client must not be able to stall or fail this handshake.
-                concreteServer.SendAsymmetricCiphersPublicKeys(client);
+                // Answer only the client that sent its key, without waiting for the send. This runs in that client's
+                // read loop: neither a slow other client nor this one (if it does not read) may stall it.
+                concreteServer.QueueAsymmetricCiphersPublicKeys(client);
             }
             else
             {

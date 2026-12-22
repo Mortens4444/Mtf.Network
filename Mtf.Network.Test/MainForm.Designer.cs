@@ -210,6 +210,7 @@ namespace Mtf.Network.Test
             btn = new Button();
             nudVncClientIpAddress = new NumericUpDown();
             tbVncClientIpAddress = new TextBox();
+            tbVncPassword = new TextBox();
             lblVncServerStatus = new Label();
             btnStartVncServer = new Button();
             tabPage12 = new TabPage();
@@ -1508,6 +1509,7 @@ namespace Mtf.Network.Test
             tabPage11.Controls.Add(btn);
             tabPage11.Controls.Add(nudVncClientIpAddress);
             tabPage11.Controls.Add(tbVncClientIpAddress);
+            tabPage11.Controls.Add(tbVncPassword);
             tabPage11.Controls.Add(lblVncServerStatus);
             tabPage11.Controls.Add(btnStartVncServer);
             tabPage11.Location = new Point(4, 24);
@@ -1558,7 +1560,14 @@ namespace Mtf.Network.Test
             tbVncClientIpAddress.Name = "tbVncClientIpAddress";
             tbVncClientIpAddress.Size = new Size(163, 23);
             tbVncClientIpAddress.TabIndex = 4;
-            // 
+            //
+            // tbVncPassword
+            //
+            tbVncPassword.Location = new Point(368, 35);
+            tbVncPassword.Name = "tbVncPassword";
+            tbVncPassword.Size = new Size(200, 23);
+            tbVncPassword.TabIndex = 8;
+            //
             // lblVncServerStatus
             // 
             lblVncServerStatus.AutoSize = true;
@@ -1788,6 +1797,7 @@ namespace Mtf.Network.Test
         private Button btn;
         private NumericUpDown nudVncClientIpAddress;
         private TextBox tbVncClientIpAddress;
+        private TextBox tbVncPassword;
         private Controls.MtfPictureBox pbVncImages;
         private CheckBox chkUseEncrypt;
         private CheckBox chkRequireSignedFiles;

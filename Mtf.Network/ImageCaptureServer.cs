@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -40,6 +41,19 @@ namespace Mtf.Network
         public Server Server { get; set; }
 
         public int MaxRetryCount { get; set; } = 3;
+
+        /// <summary>
+        /// The password a client must know to get the frames (see <see cref="Server.Password"/>,
+        /// <see cref="VideoCaptureClient.Password"/>). Null or empty: anybody who connects gets them. Set it before
+        /// <see cref="StartVideoCaptureServer"/>.
+        /// </summary>
+        public string Password { get; set; }
+
+        /// <summary>
+        /// The certificate that wraps the connections in TLS (see <see cref="Server.TlsCertificate"/>). Null: no TLS.
+        /// Set it before <see cref="StartVideoCaptureServer"/>.
+        /// </summary>
+        public X509Certificate2 TlsCertificate { get; set; }
 
         /// <summary>
         /// Frames sent per second. The time of capturing, encoding and sending a frame is part of the frame interval, so
@@ -92,7 +106,11 @@ namespace Mtf.Network
             var token = this.cancellationTokenSource.Token;
             int retryCount = 0;
 
-            Server = new Server(addressFamily, socketType, protocolType, ipAddress, listenerPort, ciphers);
+            Server = new Server(addressFamily, socketType, protocolType, ipAddress, listenerPort, ciphers)
+            {
+                Password = Password,
+                TlsCertificate = TlsCertificate
+            };
             Server.Start();
             SocketConfigurator.SetBufferSize(Server.Socket, BufferSize);
 
@@ -236,7 +254,7 @@ namespace Mtf.Network
         }
 
         /// <summary>
-        /// Returns the senders of the connected clients: starts one for each new client and stops those of the clients
+        /// Returns the senders of the connected clients: creates one for each new client and stops those of the clients
         /// that are gone.
         /// </summary>
         private FrameFeed[] GetFeeds()
@@ -261,10 +279,9 @@ namespace Mtf.Network
             {
                 if (!feeds.ContainsKey(clientSocket))
                 {
-                    var feed = new FrameFeed(clientSocket, (socket, data) => server.Send(socket, data), (f, ex) => FeedFailed(server, f, ex));
+                    var feed = new FrameFeed(clientSocket, (socket, data) => server.SendNonBlockingAsync(socket, data), (f, ex) => FeedFailed(server, f, ex));
                     ConfigureClientSocket(clientSocket);
                     feeds[clientSocket] = feed;
-                    feed.Start();
                 }
             }
 
@@ -289,7 +306,7 @@ namespace Mtf.Network
 
         private void FeedFailed(Server server, FrameFeed feed, Exception exception)
         {
-            // Disconnect first: the capture loop starts a new sender for a client that is still connected and has none.
+            // Disconnect first: the capture loop creates a new sender for a client that is still connected and has none.
             server.DisconnectClient(feed.Socket);
             _ = feeds.TryRemove(feed.Socket, out _);
 

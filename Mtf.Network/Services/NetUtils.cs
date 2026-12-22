@@ -5,7 +5,6 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Authentication;
-using System.Threading;
 using System.Threading.Tasks;
 
 namespace Mtf.Network.Services
@@ -15,19 +14,28 @@ namespace Mtf.Network.Services
         public static Socket CreateSocket(IPAddress ip, int port, AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType, bool server)
         {
             var socket = new Socket(addressFamily, socketType, protocolType);
-            if (port == 0)
-            {
-                port = GetFreePort();
-            }
-
             if (server)
             {
-                Thread.Sleep(10);
-                socket.Bind(new IPEndPoint(ip, port));
-                socket.Listen(Constants.MaxPendingConnections);
+                // Port 0: the system picks a free port while binding. Probing for one first took time and could lose the
+                // port to another program before the bind.
+                try
+                {
+                    socket.Bind(new IPEndPoint(ip, port));
+                    socket.Listen(Constants.MaxPendingConnections);
+                }
+                catch
+                {
+                    socket.Close();
+                    throw;
+                }
             }
             else
             {
+                if (port == 0)
+                {
+                    port = GetFreePort();
+                }
+
                 var result = socket.BeginConnect(ip, port, null, null);
                 var connected = result.AsyncWaitHandle.WaitOne(Constants.SocketConnectionTimeout, true);
                 if (!connected)

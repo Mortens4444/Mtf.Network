@@ -9,11 +9,12 @@ namespace Mtf.Network
     {
         /// <summary>
         /// Sends the data; the task gives false if the connection is closed or broken. It never fails: it may run in an
-        /// I/O completion callback, where an exception would end the process.
+        /// I/O completion callback, where an exception would end the process. The awaiter does not continue in that
+        /// callback either, so its next encryption or send does not hold the I/O thread.
         /// </summary>
-        private static Task<bool> SendInternalAsync(Socket socket, byte[] data)
+        internal static Task<bool> SendInternalAsync(Socket socket, byte[] data)
         {
-            var tcs = new TaskCompletionSource<bool>();
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
             var args = new SocketAsyncEventArgs();
             args.SetBuffer(data, 0, data.Length);

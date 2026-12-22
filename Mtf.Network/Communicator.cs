@@ -78,8 +78,9 @@ namespace Mtf.Network
         /// <summary>
         /// Keeps the sends of several threads to one plain socket apart: a blocking send may go out in parts, and the
         /// library itself sends from the reading thread (challenge answers, keys) while a SendFiles may be running.
+        /// A semaphore and not a lock: <see cref="SendNonBlockingAsync"/> waits for it without holding a thread.
         /// </summary>
-        private readonly ConditionalWeakTable<Socket, object> sendLocks = new ConditionalWeakTable<Socket, object>();
+        private readonly ConditionalWeakTable<Socket, SemaphoreSlim> sendLocks = new ConditionalWeakTable<Socket, SemaphoreSlim>();
 
         /// <summary>
         /// A TLS stream and the lock that keeps the writes of several threads apart (TLS cannot write twice at the same time).
@@ -93,7 +94,7 @@ namespace Mtf.Network
 
             public SslStream Stream { get; }
 
-            public object WriteLock { get; } = new object();
+            public SemaphoreSlim WriteLock { get; } = new SemaphoreSlim(1, 1);
         }
 
         public Communicator(AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType, ushort listenerPortOfServer, params ICipher[] ciphers)
@@ -171,15 +172,126 @@ namespace Mtf.Network
                 return SocketSendHelper.Send(null, bytes, null, appendNewLine, encryptData, Encoding, GetEncryptionHandler(null));
             }
 
-            lock (sendLocks.GetValue(socket, _ => new object()))
+            var sendLock = GetSendLock(socket);
+            sendLock.Wait();
+            try
             {
                 return SocketSendHelper.Send(socket, bytes, socket, appendNewLine, encryptData, Encoding, GetEncryptionHandler(socket));
+            }
+            finally
+            {
+                _ = sendLock.Release();
+            }
+        }
+
+        private SemaphoreSlim GetSendLock(Socket socket)
+        {
+            return sendLocks.GetValue(socket, _ => new SemaphoreSlim(1, 1));
+        }
+
+        /// <summary>
+        /// Sends the bytes (encrypted) as one piece like <see cref="Send(Socket, byte[], bool, bool)"/>, never mixed with
+        /// the sends of other threads, but without holding a thread while the peer is slow to take them.
+        /// Asynchronous sends ignore <see cref="Socket.SendTimeout"/>, so it is enforced here: a send that has not
+        /// finished in time closes the connection, which a send cut in the middle has made unusable anyway.
+        /// </summary>
+        /// <returns>False if the connection is not open, broke or timed out.</returns>
+        internal async Task<bool> SendNonBlockingAsync(Socket socket, byte[] bytes, bool appendNewLine = false, bool encryptData = true)
+        {
+            if (bytes == null)
+            {
+                throw new ArgumentNullException(nameof(bytes), "Data to send cannot be null.");
+            }
+            if (socket == null)
+            {
+                return false;
+            }
+
+            var tls = GetTlsChannel(socket);
+            var sendLock = tls?.WriteLock ?? GetSendLock(socket);
+            await sendLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                int timeout;
+                try
+                {
+                    if (!socket.Connected)
+                    {
+                        return false;
+                    }
+                    timeout = socket.SendTimeout;
+                }
+                catch (Exception ex) when (ex is ObjectDisposedException || ex is SocketException)
+                {
+                    return false;
+                }
+
+                var encryptionHandler = GetEncryptionHandler(socket);
+                if (encryptData && encryptionHandler != null)
+                {
+                    bytes = encryptionHandler.Transform(bytes, true);
+                }
+                if (appendNewLine)
+                {
+                    // After the encryption, as Send() does.
+                    var newLine = Encoding.GetBytes(Environment.NewLine);
+                    var joined = new byte[bytes.Length + newLine.Length];
+                    Buffer.BlockCopy(bytes, 0, joined, 0, bytes.Length);
+                    Buffer.BlockCopy(newLine, 0, joined, bytes.Length, newLine.Length);
+                    bytes = joined;
+                }
+
+                var send = tls != null ? WriteTlsAsync(tls.Stream, bytes) : SocketSendHelper.SendInternalAsync(socket, bytes);
+                return await WaitForSendAsync(send, timeout, socket).ConfigureAwait(false);
+            }
+            finally
+            {
+                _ = sendLock.Release();
+            }
+        }
+
+        private static async Task<bool> WriteTlsAsync(SslStream stream, byte[] bytes)
+        {
+            try
+            {
+                await stream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException || ex is ObjectDisposedException)
+            {
+                return false;
             }
         }
 
         /// <summary>
-        /// Sends on a thread pool thread, so that the send keeps the order and integrity guarantees of
-        /// <see cref="Send(Socket, byte[], bool, bool)"/>. A broken connection gives false.
+        /// Waits for the send at most <paramref name="timeoutMilliseconds"/> (zero or less: no limit). On timeout it
+        /// closes the connection, the only way to end a pending send on every framework, and waits until the send gave up,
+        /// so that the next send to the socket cannot start while this one is still pending.
+        /// </summary>
+        private static async Task<bool> WaitForSendAsync(Task<bool> send, int timeoutMilliseconds, Socket socket)
+        {
+            if (timeoutMilliseconds <= 0 || send.IsCompleted)
+            {
+                return await send.ConfigureAwait(false);
+            }
+
+            using (var timer = new CancellationTokenSource())
+            {
+                if (await Task.WhenAny(send, Task.Delay(timeoutMilliseconds, timer.Token)).ConfigureAwait(false) == send)
+                {
+                    timer.Cancel();
+                    return await send.ConfigureAwait(false);
+                }
+            }
+
+            socket.CloseSocket();
+            _ = await send.ConfigureAwait(false);
+            return false;
+        }
+
+        /// <summary>
+        /// Sends with the integrity guarantees of <see cref="Send(Socket, byte[], bool, bool)"/>, without holding a thread
+        /// while the data goes out. A broken connection gives false.
         /// </summary>
         private Task<bool> SendInBackground(Socket socket, byte[] bytes, bool appendNewLine)
         {
@@ -188,17 +300,7 @@ namespace Mtf.Network
                 throw new ArgumentNullException(nameof(bytes), "Data to send cannot be null.");
             }
 
-            return Task.Run(() =>
-            {
-                try
-                {
-                    return Send(socket, bytes, appendNewLine);
-                }
-                catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException)
-                {
-                    return false;
-                }
-            });
+            return SendNonBlockingAsync(socket, bytes, appendNewLine);
         }
 
         /// <summary>
@@ -231,9 +333,14 @@ namespace Mtf.Network
 
             try
             {
-                lock (tls.WriteLock)
+                tls.WriteLock.Wait();
+                try
                 {
                     tls.Stream.Write(bytes, 0, bytes.Length);
+                }
+                finally
+                {
+                    _ = tls.WriteLock.Release();
                 }
                 return true;
             }
@@ -368,9 +475,14 @@ namespace Mtf.Network
             }
         }
 
+        /// <summary>
+        /// Called by the reading of the connection, which must not wait for the send: on a server that would hold a
+        /// thread pool thread for as long as a client that does not read lets it. The sender waits for the challenge
+        /// and gives up after its timeout if it does not arrive.
+        /// </summary>
         internal void SendChallenge(Socket socket, Guid transferId, byte[] nonce)
         {
-            _ = SendFileFrame(socket, FileTransferProtocol.CreateChallengeFrame(transferId, nonce, GetEncryptionHandler(socket)));
+            _ = SendNonBlockingAsync(socket, FileTransferProtocol.CreateChallengeFrame(transferId, nonce, GetEncryptionHandler(socket)), false, false);
         }
 
         /// <summary>
@@ -582,6 +694,27 @@ namespace Mtf.Network
 
         protected void SendPublicKey(Socket targetSocket, IAsymmetricCipher cipher)
         {
+            Send(targetSocket, CreatePublicKeyFrame(cipher), false, false);
+        }
+
+        /// <summary>
+        /// Sends the public keys like <see cref="SendAsymmetricCiphersPublicKeys(Socket)"/>, but does not wait for the
+        /// sends: the server answers a client's key from the reading of that client, which must not hold a thread pool
+        /// thread for as long as a client that does not read lets it.
+        /// </summary>
+        internal void QueueAsymmetricCiphersPublicKeys(Socket targetSocket)
+        {
+            foreach (var cipher in MultiCipherEncryptionHandler.Ciphers)
+            {
+                if (cipher is IAsymmetricCipher asymmetricCipher)
+                {
+                    _ = SendNonBlockingAsync(targetSocket, CreatePublicKeyFrame(asymmetricCipher), false, false);
+                }
+            }
+        }
+
+        private byte[] CreatePublicKeyFrame(IAsymmetricCipher cipher)
+        {
             if (cipher == null)
             {
                 throw new ArgumentNullException(nameof(cipher));
@@ -593,8 +726,7 @@ namespace Mtf.Network
             var payload = new byte[headerBytes.Length + keyBytes.Length];
             Buffer.BlockCopy(headerBytes, 0, payload, 0, headerBytes.Length);
             Buffer.BlockCopy(keyBytes, 0, payload, headerBytes.Length, keyBytes.Length);
-
-            Send(targetSocket, payload, false, false);
+            return payload;
         }
 
         public override string ToString()

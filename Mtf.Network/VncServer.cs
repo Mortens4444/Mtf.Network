@@ -4,8 +4,12 @@ using Mtf.Extensions;
 using Mtf.Network.Interfaces;
 using Mtf.Network.Services;
 using System;
+using System.Diagnostics;
 using System.Linq;
+using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Mtf.Network
 {
@@ -17,20 +21,70 @@ namespace Mtf.Network
         private readonly ImageCaptureServer imageCaptureServer;
         private readonly Server commandServer;
 
+        private readonly object commandQueueLock = new object();
+
+        /// <summary>
+        /// The last command queued; see <see cref="CommandServer_DataArrived"/>.
+        /// </summary>
+        private Task commandQueue = Task.CompletedTask;
+
         private CancellationTokenSource cancellationTokenSource;
         private int disposed;
 
-        public VncServer(IScreenInfoProvider screenInfoProvider, ushort listenerPort = 0)
+        /// <param name="screenInfoProvider">The screen to share.</param>
+        /// <param name="password">
+        /// The password a <see cref="VncClient"/> must know, both for the commands and for the image stream: whoever has
+        /// it controls this computer. A client that does not know it gets no image and its commands are not run. Use a
+        /// long one, and TLS (<see cref="TlsCertificate"/>) where others can see the network traffic.
+        /// </param>
+        /// <param name="listenerPort">The port of the commands; zero: a free one.</param>
+        public VncServer(IScreenInfoProvider screenInfoProvider, string password, ushort listenerPort = 0)
         {
             this.screenInfoProvider = screenInfoProvider ?? throw new ArgumentNullException(nameof(screenInfoProvider));
+            if (String.IsNullOrEmpty(password))
+            {
+                throw new ArgumentException("A password is needed: without one anybody on the network could control this computer.", nameof(password));
+            }
 
-            imageCaptureServer = new ImageCaptureServer(new ScreenRecorderImageSource(screenInfoProvider.GetBounds()), screenInfoProvider.Id);
+            imageCaptureServer = new ImageCaptureServer(new ScreenRecorderImageSource(screenInfoProvider.GetBounds()), screenInfoProvider.Id)
+            {
+                Password = password
+            };
             imageCaptureServer.ErrorOccurred += ImageCaptureServer_ErrorOccurred;
 
-            commandServer = new Server(listenerPort: listenerPort);
+            commandServer = new Server(listenerPort: listenerPort)
+            {
+                Password = password
+            };
             commandServer.DataArrived += CommandServer_DataArrived;
             commandServer.ErrorOccurred += CommandServer_ErrorOccurred;
         }
+
+        /// <summary>
+        /// Whether a client may start programs and open files (any text that is not another command) and end processes
+        /// (killapp). Off by default: such commands are reported through <see cref="ErrorOccurred"/> and not run.
+        /// </summary>
+        public bool AllowProgramControl { get; set; }
+
+        /// <summary>
+        /// The certificate (with its private key) that wraps the commands and the image stream in TLS; the clients must
+        /// set <see cref="VncClient.UseTls"/>. Null: no TLS. Set it before <see cref="Start"/>.
+        /// </summary>
+        public X509Certificate2 TlsCertificate
+        {
+            get => commandServer.TlsCertificate;
+            set
+            {
+                commandServer.TlsCertificate = value;
+                imageCaptureServer.TlsCertificate = value;
+            }
+        }
+
+        /// <summary>
+        /// The SHA-256 hash of <see cref="TlsCertificate"/>: give it to the clients as
+        /// <see cref="VncClient.TlsServerCertificateHash"/> when the certificate is self-signed.
+        /// </summary>
+        public string TlsCertificateHash => commandServer.TlsCertificateHash;
 
         public ImageCaptureServer ImageCaptureServer => imageCaptureServer;
 
@@ -53,7 +107,7 @@ namespace Mtf.Network
 
         public void Stop()
         {
-            cancellationTokenSource.Cancel();
+            cancellationTokenSource?.Cancel();
             imageCaptureServer.Stop();
             commandServer.Stop();
         }
@@ -78,32 +132,66 @@ namespace Mtf.Network
             ErrorOccurred?.Invoke(this, new ExceptionEventArgs(e.Exception));
         }
 
-        private async void CommandServer_DataArrived(object sender, DataArrivedEventArgs e)
+        /// <summary>
+        /// Queues the command: the commands run one after the other, in the order they arrived, on the thread pool. The
+        /// read loop of the connection does not wait for them (a click takes 200 ms, starting a program may take seconds).
+        /// </summary>
+        private void CommandServer_DataArrived(object sender, DataArrivedEventArgs e)
+        {
+            var clientSocket = e.Socket;
+            var message = commandServer.Encoding.GetString(e.Data);
+            lock (commandQueueLock)
+            {
+                commandQueue = commandQueue.ContinueWith(_ => ExecuteCommandAsync(clientSocket, message),
+                    CancellationToken.None, TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default).Unwrap();
+            }
+        }
+
+        /// <summary>
+        /// Sends the answer to the client that asked, without waiting for it: a client slow to receive must not hold up
+        /// the commands. A broken connection is closed by its read loop.
+        /// </summary>
+        private void Reply(Socket clientSocket, string message)
+        {
+            _ = commandServer.SendNonBlockingAsync(clientSocket, commandServer.Encoding.GetBytes(message))
+                .ContinueWith(t => OnErrorOccurred(t.Exception.GetBaseException()), CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        }
+
+        /// <summary>
+        /// Whether starting or ending programs is allowed (<see cref="AllowProgramControl"/>); reports it if not.
+        /// </summary>
+        private bool CheckProgramControl(string message)
+        {
+            if (AllowProgramControl)
+            {
+                return true;
+            }
+
+            OnErrorOccurred(new UnauthorizedAccessException($"Program control is off ({nameof(AllowProgramControl)}): '{message}' was not run."));
+            return false;
+        }
+
+        private async Task ExecuteCommandAsync(Socket clientSocket, string message)
         {
             try
             {
-                var vncServer = e.Socket;
-                var message = commandServer.Encoding.GetString(e.Data);
-                Console.WriteLine($"Message arrived to VNC server: {message}");
+                Debug.WriteLine($"Message arrived to VNC server: {message}");
 
                 if (message == VncCommand.GetScreenRecorderPort)
                 {
-                    var screenSizeMessage = $"{VncCommand.ScreenRecorderPortResponse}{VncCommand.Separator}{imageCaptureServer.Server.ListenerPortOfServer}";
-                    commandServer.SendMessageToAllClients(screenSizeMessage);
+                    Reply(clientSocket, $"{VncCommand.ScreenRecorderPortResponse}{VncCommand.Separator}{imageCaptureServer.Server.ListenerPortOfServer}");
                 }
                 else if (message == VncCommand.GetScreenSize)
                 {
                     var size = screenInfoProvider.GetPrimaryScreenSize();
-                    var screenSizeMessage = $"{VncCommand.ScreenSize}{VncCommand.Separator}{size.Width}x{size.Height}";
-                    commandServer.Send(e.Socket, screenSizeMessage);
+                    Reply(clientSocket, $"{VncCommand.ScreenSize}{VncCommand.Separator}{size.Width}x{size.Height}");
                 }
                 else if (message.StartsWith($"{VncCommand.KillApp} ", StringComparison.Ordinal))
                 {
-                    ProcessUtils.KillProcesses(message.Substring(8));
-                }
-                else if (message.StartsWith($"{VncCommand.KillApp} ", StringComparison.Ordinal))
-                {
-                    ProcessUtils.KillProcesses(message.Substring(8));
+                    if (CheckProgramControl(message))
+                    {
+                        ProcessUtils.KillProcesses(message.Substring(VncCommand.KillApp.Length + 1));
+                    }
                 }
                 else if (message.IndexOf(VncCommand.Mouse, StringComparison.Ordinal) > Constants.NotFound)
                 {
@@ -128,11 +216,11 @@ namespace Mtf.Network
                 }
                 else
                 {
-                    if (!String.IsNullOrEmpty(message))
+                    if (!String.IsNullOrEmpty(message) && CheckProgramControl(message))
                     {
                         var command = message.GetProgramAndParameters();
                         var parameters = String.Join(" ", command.Skip(1).Select(param => param.Contains(' ') && !param.StartsWith("\"", StringComparison.Ordinal) ? $"\"{param}\"" : param));
-                        ProcessUtils.RunProgramOrFile(command[0], parameters);
+                        ProcessUtils.RunProgramOrFile(command[0], parameters)?.Dispose();
                     }
                 }
             }
@@ -162,12 +250,12 @@ namespace Mtf.Network
 
             if (disposing)
             {
-                cancellationTokenSource.Cancel();
-                cancellationTokenSource.Dispose();
+                cancellationTokenSource?.Cancel();
                 imageCaptureServer.Stop();
                 imageCaptureServer.Dispose();
                 commandServer.Stop();
                 commandServer.Dispose();
+                cancellationTokenSource?.Dispose();
             }
         }
     }

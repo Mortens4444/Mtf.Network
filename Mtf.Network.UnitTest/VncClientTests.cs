@@ -1,24 +1,71 @@
 using Mtf.Network.UnitTest.TestHelpers;
 using NUnit.Framework;
+using System;
 using System.Drawing;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Mtf.Network.UnitTest
 {
     [TestFixture]
     public class VncClientTests
     {
+        private const string Password = "vnc test password";
+
+        /// <summary>
+        /// Starts the client against the fake server, which plays the password check meanwhile (Start() waits for it).
+        /// </summary>
+        private static void Start(VncClient client, FakeTcpServer server)
+        {
+            var serverSide = Task.Run(() =>
+            {
+                server.AcceptOne();
+                return server.CompletePasswordCheck(Password);
+            });
+            client.Start();
+            Assert.That(serverSide.Result, Is.True);
+        }
+
+        [Test]
+        public void Constructor_WithoutPassword_Throws()
+        {
+            _ = Assert.Throws<ArgumentException>(() => new VncClient("127.0.0.1", 1, null));
+            _ = Assert.Throws<ArgumentException>(() => new VncClient("127.0.0.1", 1, String.Empty));
+        }
+
         [Test]
         public void Start_ConnectsAndSendsGetScreenRecorderPortCommand()
         {
             var server = new FakeTcpServer();
-            var client = new VncClient("127.0.0.1", server.Port);
+            var client = new VncClient("127.0.0.1", server.Port, Password);
             try
             {
-                client.Start();
-                server.AcceptOne();
+                Start(client, server);
 
                 Assert.That(server.ReceiveText(), Is.EqualTo("getscreenrecorderport"));
+            }
+            finally
+            {
+                server.Dispose();
+                client.Dispose();
+            }
+        }
+
+        [Test]
+        public void Start_WithWrongPassword_Throws()
+        {
+            var server = new FakeTcpServer();
+            var client = new VncClient("127.0.0.1", server.Port, "wrong password");
+            try
+            {
+                var serverSide = Task.Run(() =>
+                {
+                    server.AcceptOne();
+                    return server.CompletePasswordCheck(Password);
+                });
+
+                _ = Assert.Throws<System.Security.Authentication.AuthenticationException>(() => client.Start());
+                Assert.That(serverSide.Result, Is.False);
             }
             finally
             {
@@ -31,11 +78,10 @@ namespace Mtf.Network.UnitTest
         public void Send_SendsRawMessageThroughTheUnderlyingClient()
         {
             var server = new FakeTcpServer();
-            var client = new VncClient("127.0.0.1", server.Port);
+            var client = new VncClient("127.0.0.1", server.Port, Password);
             try
             {
-                client.Start();
-                server.AcceptOne();
+                Start(client, server);
                 server.ReceiveText();
 
                 client.Send("custom command");
@@ -53,7 +99,7 @@ namespace Mtf.Network.UnitTest
         public void DataArrived_UnknownCommand_RaisesErrorOccurredWithRecognitionMessage()
         {
             var server = new FakeTcpServer();
-            var client = new VncClient("127.0.0.1", server.Port);
+            var client = new VncClient("127.0.0.1", server.Port, Password);
             try
             {
                 string errorMessage = null;
@@ -65,8 +111,7 @@ namespace Mtf.Network.UnitTest
                         errorRaised.Set();
                     };
 
-                    client.Start();
-                    server.AcceptOne();
+                    Start(client, server);
                     server.ReceiveText();
 
                     server.Send("Unknown command");
@@ -86,7 +131,7 @@ namespace Mtf.Network.UnitTest
         public void DataArrived_UnexpectedMessage_RaisesErrorOccurredWithGenericMessage()
         {
             var server = new FakeTcpServer();
-            var client = new VncClient("127.0.0.1", server.Port);
+            var client = new VncClient("127.0.0.1", server.Port, Password);
             try
             {
                 string errorMessage = null;
@@ -98,8 +143,7 @@ namespace Mtf.Network.UnitTest
                         errorRaised.Set();
                     };
 
-                    client.Start();
-                    server.AcceptOne();
+                    Start(client, server);
                     server.ReceiveText();
 
                     server.Send("something-unexpected");
@@ -119,14 +163,13 @@ namespace Mtf.Network.UnitTest
         public void DataArrived_ScreenSizeMessage_SetsScreenSize()
         {
             var server = new FakeTcpServer();
-            var client = new VncClient("127.0.0.1", server.Port);
+            var client = new VncClient("127.0.0.1", server.Port, Password);
             try
             {
                 var errorRaised = false;
                 client.ErrorOccurred += (s, e) => errorRaised = true;
 
-                client.Start();
-                server.AcceptOne();
+                Start(client, server);
                 server.ReceiveText();
 
                 // The exact reply VncServer sends to getscreensize.
@@ -145,7 +188,7 @@ namespace Mtf.Network.UnitTest
         [Test]
         public void Dispose_CanBeCalledTwiceWithoutThrowing()
         {
-            var client = new VncClient("127.0.0.1", 1);
+            var client = new VncClient("127.0.0.1", 1, Password);
             client.Dispose();
             Assert.DoesNotThrow(() => client.Dispose());
         }

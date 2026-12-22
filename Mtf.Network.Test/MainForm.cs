@@ -920,7 +920,13 @@ namespace Mtf.Network.Test
 
         private void BtnStartVncServer_Click(object sender, EventArgs e)
         {
-            vncServer = new VncServer(new ScreenInfoProvider());
+            // The clients need this password; without one typed in, a random one is made and shown.
+            if (String.IsNullOrEmpty(tbVncPassword.Text))
+            {
+                tbVncPassword.Text = Convert.ToBase64String(Guid.NewGuid().ToByteArray()).TrimEnd('=');
+            }
+
+            vncServer = new VncServer(new ScreenInfoProvider(), tbVncPassword.Text);
             vncServer.Start();
 
             lblVncServerStatus.Text = vncServer.ToString();
@@ -932,7 +938,7 @@ namespace Mtf.Network.Test
         {
             if (!String.IsNullOrEmpty(tbVncClientIpAddress.Text))
             {
-                vncClient = new VncClient(tbVncClientIpAddress.Text, (ushort)nudVncClientIpAddress.Value);
+                vncClient = new VncClient(tbVncClientIpAddress.Text, (ushort)nudVncClientIpAddress.Value, tbVncPassword.Text);
                 vncClient.FrameArrived += VncClient_FrameArrived;
                 vncClient.Start();
             }

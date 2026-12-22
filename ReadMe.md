@@ -139,7 +139,7 @@ class Program
 
 ### Screen streaming over a slow network
 
-`ImageCaptureServer` sends every client its frames on a thread of its own, and only the newest frame waits: when a client (e.g. on WiFi) cannot take the frames as fast as `FPS` produces them, it gets fewer frames instead of a growing delay, and it does not slow down the capture or the other clients. `GetSkippedFrames(clientSocket)` tells how many frames a client has missed so far; if it keeps growing, lower `FPS` or the image size. `VideoCaptureClient` reads in pieces of 64 KB and finds the frames without searching the received data again for every piece.
+`ImageCaptureServer` sends every client its frames asynchronously (no thread waits for a slow client), and only the newest frame waits: when a client (e.g. on WiFi) cannot take the frames as fast as `FPS` produces them, it gets fewer frames instead of a growing delay, and it does not slow down the capture or the other clients. `GetSkippedFrames(clientSocket)` tells how many frames a client has missed so far; if it keeps growing, lower `FPS` or the image size. `VideoCaptureClient` reads in pieces of 64 KB and finds the frames without searching the received data again for every piece.
 
 ### Sending Files
 
@@ -204,6 +204,7 @@ What protects against what:
 
 | Threat | Protection |
 |---|---|
+| Anyone who reaches the port **connects**, sends messages or gets what the server sends to all clients | Password: `Server.Password` + `Client.Password` |
 | Someone between the client and the server (a man in the middle) **reads** messages or files | TLS: `Server.TlsCertificate` + `Client.UseTls` |
 | A man in the middle **changes** messages or files, or pretends to be the server | TLS, with the server's certificate checked by the client (a trusted issuer, or the pinned hash of a self-signed certificate) |
 | Someone who is not the developer **sends files** the server would act on (e.g. an update) | Signed files: `Client.FileSigningKey` + `Server.TrustedFileSigners` |
@@ -211,7 +212,41 @@ What protects against what:
 
 The ciphers of the constructors (`CaesarCipher`, `RsaCipher`) are not a protection against a man in the middle: their key exchange does not check who sent the key. With TLS they are not needed.
 
-TLS checks the **server** only: anyone who reaches the port can connect and send messages. Treat the messages from clients as untrusted, and let only signed files trigger anything important.
+TLS checks the **server** only: without a password anyone who reaches the port can connect and send messages. Treat the messages from clients as untrusted, and let only signed files trigger anything important.
+
+### Password
+
+With `Server.Password` set, a client must prove that it knows the password before anything else happens on the connection; the password itself never goes over the network (challenge-response: HMAC-SHA256 of a random challenge under a PBKDF2 key). A client that does not pass the check within `Server.AuthenticationTimeout` (default 10 s) is disconnected without ever getting into `ConnectedClients`: nothing is sent to it, nothing it sends is processed. A wrong password is reported through `ErrorOccurred` (`AuthenticationException`) and answered only after a second, so passwords cannot be tried quickly. `Client.Connect()` throws `AuthenticationException` when the server rejects the password.
+
+```csharp
+var server = new Server(listenerPort: 8080) { Password = "a long passphrase" };
+server.Start();
+
+var client = new Client("myserver", 8080) { Password = "a long passphrase" };
+client.Connect();
+```
+
+Without TLS somebody who records the traffic can still try to guess a short password offline, and an active man in the middle can take over a connection after its check: use both where that matters.
+
+### Remote control (VncServer, VncClient)
+
+`VncServer` lets its clients see the screen and use the mouse and the keyboard, so it requires a password, for the commands and for the image stream alike. Starting programs, opening files and ending processes (`killapp`) are off unless `AllowProgramControl` is set; such commands are reported through `ErrorOccurred` instead.
+
+```csharp
+var vncServer = new VncServer(screenInfoProvider /* IScreenInfoProvider */, "a long passphrase")
+{
+    TlsCertificate = certificate          // optional: encrypts the commands and the screen
+};
+vncServer.Start();
+
+var vncClient = new VncClient("myserver", commandPort, "a long passphrase")
+{
+    UseTls = true,                        // with TlsCertificate on the server
+    TlsServerCertificateHash = "3A:7F:..."
+};
+vncClient.FrameArrived += (s, e) => ShowFrame(e.Frame);
+vncClient.Start();
+```
 
 ### 1. A certificate for the server
 
@@ -271,6 +306,7 @@ Everything goes through TLS once `Connect()` returns: messages, files, both dire
 ### Checklist for a server reachable from the internet
 
 - `TlsCertificate` on the server; `UseTls` and a pinned `TlsServerCertificateHash` (or a certificate of a trusted authority) on every client.
+- `Password` on the server and the clients, if only your clients may connect.
 - `TrustedFileSigners` on the server; the signing private key only on the developer's machine.
 - `ReceivedFilesDirectory` is a folder of its own, nothing else reads files from it.
 - The firewall opens only the server's port.

@@ -2,6 +2,7 @@ using Mtf.Network.UnitTest.TestHelpers;
 using NUnit.Framework;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Linq;
 using System.Text;
@@ -85,6 +86,61 @@ namespace Mtf.Network.UnitTest
             var result = new byte[count];
             Buffer.BlockCopy(source, offset, result, 0, count);
             return result;
+        }
+
+        [Test]
+        public void Stop_WhileAFrameArrivedHandlerWaitsForTheCaller_ReturnsAtOnce()
+        {
+            // Like a WinForms handler that Invokes the UI thread while that thread calls Stop(): Stop() used to wait for
+            // the receiving thread, which waited for the caller, until the dispose timeout (3 s).
+            using (var server = new FakeTcpServer())
+            using (var client = new VideoCaptureClient("127.0.0.1", server.Port))
+            using (var inHandler = new ManualResetEventSlim(false))
+            using (var release = new ManualResetEventSlim(false))
+            {
+                client.FrameArrived += (s, e) =>
+                {
+                    e.Frame.Dispose();
+                    inHandler.Set();
+                    _ = release.Wait(5000);
+                };
+                client.Start(5000);
+                server.AcceptOne();
+                server.Send(TestImages.WebP(16, 16));
+                Assert.That(inHandler.Wait(5000), Is.True);
+
+                var clock = Stopwatch.StartNew();
+                client.Stop();
+                clock.Stop();
+                release.Set();
+
+                Assert.That(clock.ElapsedMilliseconds, Is.LessThan(1000));
+            }
+        }
+
+        [Test]
+        public void Stop_FromAFrameArrivedHandler_ReturnsAtOnce()
+        {
+            using (var server = new FakeTcpServer())
+            using (var client = new VideoCaptureClient("127.0.0.1", server.Port))
+            using (var stopped = new ManualResetEventSlim(false))
+            {
+                long elapsed = -1;
+                client.FrameArrived += (s, e) =>
+                {
+                    e.Frame.Dispose();
+                    var clock = Stopwatch.StartNew();
+                    client.Stop();
+                    elapsed = clock.ElapsedMilliseconds;
+                    stopped.Set();
+                };
+                client.Start(5000);
+                server.AcceptOne();
+                server.Send(TestImages.WebP(16, 16));
+
+                Assert.That(stopped.Wait(10000), Is.True);
+                Assert.That(elapsed, Is.LessThan(1000));
+            }
         }
 
         [Test]

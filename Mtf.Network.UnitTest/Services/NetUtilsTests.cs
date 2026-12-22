@@ -127,7 +127,7 @@ namespace Mtf.Network.UnitTest.Services
                 Assert.Multiple(() =>
                 {
                     Assert.That(socket.IsBound, Is.True);
-                    Assert.That(((IPEndPoint)socket.LocalEndPoint).Port, Is.InRange(1024, 65534));
+                    Assert.That(((IPEndPoint)socket.LocalEndPoint).Port, Is.InRange(1024, 65535));
                 });
             }
         }

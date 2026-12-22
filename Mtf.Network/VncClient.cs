@@ -1,10 +1,12 @@
 ﻿using Mtf.Network.Enums;
 using Mtf.Network.EventArg;
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Mtf.Network
 {
@@ -12,8 +14,15 @@ namespace Mtf.Network
     {
         private readonly Client client;
         private readonly string serverHost;
-        
+        private readonly string password;
+
+        private readonly object videoLock = new object();
         private VideoCaptureClient videoCaptureClient;
+
+        /// <summary>
+        /// Increased by Stop(): an image stream connected for an earlier start is not kept.
+        /// </summary>
+        private int videoGeneration;
         private int disposed;
 
         public event EventHandler<FrameArrivedEventArgs> FrameArrived;
@@ -24,34 +33,63 @@ namespace Mtf.Network
         /// </summary>
         public Size ScreenSize { get; private set; }
 
-        public VncClient(string serverHost, ushort listenerPort)
+        /// <param name="serverHost">The host of the <see cref="VncServer"/>.</param>
+        /// <param name="listenerPort">The port of its commands.</param>
+        /// <param name="password">The password of the server; it is used for the commands and for the image stream.</param>
+        public VncClient(string serverHost, ushort listenerPort, string password)
         {
-            this.serverHost = serverHost;
+            if (String.IsNullOrEmpty(password))
+            {
+                throw new ArgumentException("The password of the server is needed.", nameof(password));
+            }
 
-            client = new Client(serverHost, listenerPort);
+            this.serverHost = serverHost;
+            this.password = password;
+
+            client = new Client(serverHost, listenerPort)
+            {
+                Password = password
+            };
             client.DataArrived += Client_DataArrived;
             client.ErrorOccurred += Client_ErrorOccurred;
         }
 
+        /// <summary>
+        /// Whether the commands and the image stream are wrapped in TLS (the server must have a
+        /// <see cref="VncServer.TlsCertificate"/>). Set it before <see cref="Start"/>.
+        /// </summary>
+        public bool UseTls
+        {
+            get => client.UseTls;
+            set => client.UseTls = value;
+        }
+
+        /// <summary>
+        /// The SHA-256 hash of the server's certificate (<see cref="VncServer.TlsCertificateHash"/>): only that certificate
+        /// is accepted, as needed for a self-signed one. Null: the operating system checks the certificate.
+        /// </summary>
+        public string TlsServerCertificateHash
+        {
+            get => client.TlsServerCertificateHash;
+            set => client.TlsServerCertificateHash = value;
+        }
+
         private void VideoCaptureClient_FrameArrived(object sender, FrameArrivedEventArgs e)
         {
-            Console.WriteLine("Frame arrived to VNC client.");
             FrameArrived?.Invoke(this, e);
         }
 
         private void Client_DataArrived(object sender, DataArrivedEventArgs e)
         {
             var message = client.Encoding.GetString(e.Data);
-            Console.WriteLine($"Message arrived to VNC client: {message}");
+            Debug.WriteLine($"Message arrived to VNC client: {message}");
 
             if (message.StartsWith(VncCommand.ScreenRecorderPortResponse))
             {
                 var messageParts = message.Split(VncCommand.Separator);
                 if (UInt16.TryParse(messageParts[1], out var port))
                 {
-                    videoCaptureClient = new VideoCaptureClient(serverHost, port);
-                    videoCaptureClient.FrameArrived += VideoCaptureClient_FrameArrived;
-                    videoCaptureClient.Start();
+                    StartVideoCaptureClient(port);
                 }
             }
             else if (TryParseScreenSize(message, out var screenSize))
@@ -89,6 +127,56 @@ namespace Mtf.Network
             return true;
         }
 
+        /// <summary>
+        /// Connects to the image stream on a thread pool thread: connecting blocks, and on the receiving thread of the
+        /// commands it would hold up their answers. A newer stream replaces the one connected before, which is closed.
+        /// </summary>
+        private void StartVideoCaptureClient(ushort port)
+        {
+            int generation;
+            lock (videoLock)
+            {
+                generation = videoGeneration;
+            }
+
+            _ = Task.Run(() =>
+            {
+                var video = new VideoCaptureClient(serverHost, port)
+                {
+                    Password = password,
+                    UseTls = UseTls,
+                    TlsServerCertificateHash = TlsServerCertificateHash
+                };
+                video.FrameArrived += VideoCaptureClient_FrameArrived;
+                try
+                {
+                    video.Start();
+                }
+                catch (Exception ex)
+                {
+                    video.Dispose();
+                    OnErrorOccurred(ex);
+                    return;
+                }
+
+                VideoCaptureClient closed;
+                lock (videoLock)
+                {
+                    if (generation == videoGeneration)
+                    {
+                        closed = videoCaptureClient;
+                        videoCaptureClient = video;
+                    }
+                    else
+                    {
+                        // Stopped meanwhile.
+                        closed = video;
+                    }
+                }
+                closed?.Dispose();
+            });
+        }
+
         private void Client_ErrorOccurred(object sender, ExceptionEventArgs e)
         {
             ErrorOccurred?.Invoke(this, new ExceptionEventArgs(e.Exception));
@@ -102,7 +190,14 @@ namespace Mtf.Network
 
         public void Stop()
         {
-            videoCaptureClient?.Stop();
+            VideoCaptureClient video;
+            lock (videoLock)
+            {
+                videoGeneration++;
+                video = videoCaptureClient;
+                videoCaptureClient = null;
+            }
+            video?.Dispose();
             client.Disconnect();
         }
 
@@ -137,7 +232,6 @@ namespace Mtf.Network
             if (disposing)
             {
                 Stop();
-                videoCaptureClient?.Dispose();
                 client.Dispose();
             }
         }
