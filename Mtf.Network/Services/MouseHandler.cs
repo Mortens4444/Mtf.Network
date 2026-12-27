@@ -15,6 +15,11 @@ namespace Mtf.Network.Services
             if (clickType == 3)
             {
                 var clickFlags = ClickFlagsProvider.Get(clickButton, 2);
+                if (clickFlags == -1)
+                {
+                    return;
+                }
+
                 for (int i = 0; i < 3; i++) // Why 3?
                 {
                     WinAPI.MouseEvent(clickFlags, location.X, location.Y, 0, 0);
@@ -23,8 +28,12 @@ namespace Mtf.Network.Services
             }
             else
             {
+                // -1: a button that is not known (e.g. a side button); as flags it would be every button at once.
                 var clickFlags = ClickFlagsProvider.Get(clickButton, clickType);
-                WinAPI.MouseEvent(clickFlags, location.X, location.Y, 0, 0);
+                if (clickFlags != -1)
+                {
+                    WinAPI.MouseEvent(clickFlags, location.X, location.Y, 0, 0);
+                }
             }
         }
 

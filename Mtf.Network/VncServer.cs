@@ -142,7 +142,7 @@ namespace Mtf.Network
             var message = commandServer.Encoding.GetString(e.Data);
             lock (commandQueueLock)
             {
-                commandQueue = commandQueue.ContinueWith(_ => ExecuteCommandAsync(clientSocket, message),
+                commandQueue = commandQueue.ContinueWith(_ => ExecuteCommandsAsync(clientSocket, message),
                     CancellationToken.None, TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default).Unwrap();
             }
         }
@@ -171,6 +171,14 @@ namespace Mtf.Network
             return false;
         }
 
+        private async Task ExecuteCommandsAsync(Socket clientSocket, string message)
+        {
+            foreach (var command in VncInputParser.Split(message))
+            {
+                await ExecuteCommandAsync(clientSocket, command).ConfigureAwait(false);
+            }
+        }
+
         private async Task ExecuteCommandAsync(Socket clientSocket, string message)
         {
             try
@@ -197,10 +205,10 @@ namespace Mtf.Network
                 {
                     await MouseHandler.ProcessMessageAsync(message).ConfigureAwait(false);
                 }
-                else if (message.StartsWith(VncCommand.KeyPressed, StringComparison.Ordinal))
+                else if (message.StartsWith($"{VncCommand.KeyPressed} ", StringComparison.Ordinal))
                 {
-                    var data = message.Split(' ');
-                    KeyboardSimulator.SendChar(data[1]);
+                    // The key may be the space itself.
+                    KeyboardSimulator.SendChar(message.Substring(VncCommand.KeyPressed.Length + 1));
                 }
                 else if (message.StartsWith(VncCommand.Scroll, StringComparison.Ordinal))
                 {

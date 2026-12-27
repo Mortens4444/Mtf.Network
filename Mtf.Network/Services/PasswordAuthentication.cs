@@ -244,7 +244,7 @@ namespace Mtf.Network.Services
             }
         }
 
-        private static bool FixedTimeEquals(byte[] left, byte[] right)
+        internal static bool FixedTimeEquals(byte[] left, byte[] right)
         {
             if (left.Length != right.Length)
             {

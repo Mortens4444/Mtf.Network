@@ -14,7 +14,14 @@ namespace Mtf.Network.Services
         /// </summary>
         public const int DefaultWebPQuality = 80;
 
-        private const int Delta = -8;
+        /// <summary>
+        /// JPEG quality (0..100) of the images of <see cref="MjpegServer"/>.
+        /// </summary>
+        public const int DefaultJpegQuality = 80;
+
+
+        /// <summary>The place of the picture of the mouse pointer compared to the point it shows.</summary>
+        internal const int Delta = -8;
 
         public static Image ByteArrayToImage(byte[] imageArray)
         {
@@ -92,13 +99,26 @@ namespace Mtf.Network.Services
         /// </summary>
         public static byte[] ImageToWebP(Image image, int quality = DefaultWebPQuality)
         {
+            return Encode(image, SKEncodedImageFormat.Webp, quality);
+        }
+
+        /// <summary>
+        /// Encodes <paramref name="image"/> as JPEG with SkiaSharp.
+        /// </summary>
+        public static byte[] ImageToJpeg(Image image, int quality = DefaultJpegQuality)
+        {
+            return Encode(image, SKEncodedImageFormat.Jpeg, quality);
+        }
+
+        private static byte[] Encode(Image image, SKEncodedImageFormat format, int quality)
+        {
             if (image == null)
             {
                 return null;
             }
             if (quality < 0 || quality > 100)
             {
-                throw new ArgumentOutOfRangeException(nameof(quality), "WebP quality must be between 0 and 100.");
+                throw new ArgumentOutOfRangeException(nameof(quality), $"{format} quality must be between 0 and 100.");
             }
 
             var bitmap = image as Bitmap;
@@ -122,11 +142,11 @@ namespace Mtf.Network.Services
                         }
 
                         using (var skImage = SKImage.FromBitmap(skBitmap))
-                        using (var data = skImage.Encode(SKEncodedImageFormat.Webp, quality))
+                        using (var data = skImage.Encode(format, quality))
                         {
                             if (data == null)
                             {
-                                throw new InvalidOperationException("The image could not be encoded as WebP.");
+                                throw new InvalidOperationException($"The image could not be encoded as {format}.");
                             }
 
                             return data.ToArray();
@@ -161,6 +181,27 @@ namespace Mtf.Network.Services
             {
                 return ImageToWebP(image, quality);
             }
+        }
+
+        /// <summary>
+        /// Re-encodes an already encoded image (WebP, PNG, BMP, GIF) as JPEG. JPEG input is returned as is.
+        /// </summary>
+        public static byte[] ToJpeg(byte[] encodedImage, int quality = DefaultJpegQuality)
+        {
+            if (encodedImage == null || IsJpeg(encodedImage))
+            {
+                return encodedImage;
+            }
+
+            using (var image = FrameDecoder.Decode(encodedImage))
+            {
+                return ImageToJpeg(image, quality);
+            }
+        }
+
+        private static bool IsJpeg(byte[] encodedImage)
+        {
+            return encodedImage.Length > 2 && encodedImage[0] == 0xFF && encodedImage[1] == 0xD8 && encodedImage[2] == 0xFF;
         }
 
         private static Bitmap ToPremultipliedArgb(Image image)

@@ -248,6 +248,23 @@ vncClient.FrameArrived += (s, e) => ShowFrame(e.Frame);
 vncClient.Start();
 ```
 
+### The screens as IP cameras (MjpegServer)
+
+`MjpegServer` serves image sources as MJPEG streams, so browsers, VLC, FFmpeg, OpenCV and video recorders can watch the screens of a computer like an IP camera. A source is captured only while somebody watches it.
+
+```csharp
+var server = new MjpegServer("screen", "a password of its own", IPAddress.Loopback /* default: only this computer */, 4447) { FPS = 4 };
+server.ErrorOccurred += (s, e) => Console.Error.WriteLine(e.Exception.Message);
+foreach (var screen in Screens.GetAll())
+{
+    server.AddSource($"screen/{screen.Number}", new ScreenCameraImageSource(screen.Number));
+}
+server.AddSource("screens", new ScreenCameraImageSource { MaxWidth = 1920 });   // every screen in one picture
+server.Start();                                                                 // http://127.0.0.1:4447/screen/1, http://127.0.0.1:4447/screens
+```
+
+The password is checked with HTTP Basic authentication and the connection is not encrypted, as with most IP cameras: use it on the same computer or in a trusted network. It has to run on the desktop of a user, a Windows service has no screens.
+
 ### 1. A certificate for the server
 
 **Self-signed** (no domain name needed; the clients pin its hash):
