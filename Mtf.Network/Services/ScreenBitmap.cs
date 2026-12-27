@@ -78,26 +78,55 @@ namespace Mtf.Network.Services
             }
         }
 
+        /// <summary>Copies a window, also when other windows cover it. The bitmap has to have the size of the window.</summary>
+        public void CaptureWindow(IntPtr window)
+        {
+            if (!WinAPI.PrintWindow(window, deviceContext, WinAPI.PW_RENDERFULLCONTENT))
+            {
+                throw new InvalidOperationException("The window cannot be captured now.");
+            }
+        }
+
         public byte[] ToJpeg(Size imageSize, int quality)
         {
-            _ = WinAPI.GdiFlush();
-            using (var picture = new SKPixmap(GetInfo(size), pixels, size.Width * BytesPerPixel))
+            return ToJpeg(new Rectangle(Point.Empty, size), imageSize, imageSize, quality);
+        }
+
+        /// <param name="part">The part of the picture that is encoded.</param>
+        /// <param name="imageSize">It is resized to this.</param>
+        /// <param name="frameSize">The size of the JPEG, at least <paramref name="imageSize"/>: the picture is in the middle, the rest is black.</param>
+        public byte[] ToJpeg(Rectangle part, Size imageSize, Size frameSize, int quality)
+        {
+            if (part.IsEmpty || !new Rectangle(Point.Empty, size).Contains(part))
             {
-                if (imageSize == size)
+                throw new ArgumentOutOfRangeException(nameof(part));
+            }
+
+            _ = WinAPI.GdiFlush();
+            var stride = size.Width * BytesPerPixel;
+            using (var picture = new SKPixmap(GetInfo(part.Size), IntPtr.Add(pixels, part.Y * stride + part.X * BytesPerPixel), stride))
+            {
+                if (imageSize == part.Size && frameSize == part.Size)
                 {
                     return Encode(picture, quality);
                 }
 
-                using (var resized = new SKBitmap(GetInfo(imageSize)))
-                using (var resizedPicture = resized.PeekPixels())
+                using (var frame = new SKBitmap(GetInfo(frameSize)))
+                using (var framePicture = frame.PeekPixels())
+                using (var resizedPicture = framePicture.ExtractSubset(SKRectI.Create((frameSize.Width - imageSize.Width) / 2, (frameSize.Height - imageSize.Height) / 2, imageSize.Width, imageSize.Height)))
                 {
+                    if (frameSize != imageSize)
+                    {
+                        frame.Erase(SKColors.Black);
+                    }
+
                     // Smaller than the half: the average of more pixels is needed (mipmap), otherwise lines disappear.
-                    var mipmap = imageSize.Width * 2 < size.Width ? SKMipmapMode.Linear : SKMipmapMode.None;
+                    var mipmap = imageSize.Width * 2 < part.Width ? SKMipmapMode.Linear : SKMipmapMode.None;
                     if (!picture.ScalePixels(resizedPicture, new SKSamplingOptions(SKFilterMode.Linear, mipmap)))
                     {
                         throw new InvalidOperationException("The picture of the screen could not be resized.");
                     }
-                    return Encode(resizedPicture, quality);
+                    return Encode(framePicture, quality);
                 }
             }
         }

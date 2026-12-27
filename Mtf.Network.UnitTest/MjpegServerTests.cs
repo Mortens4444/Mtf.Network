@@ -166,6 +166,50 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
+        public async Task ASourceCanBeMadeWhenItIsAskedFor()
+        {
+            var asked = new ConcurrentQueue<string>();
+            server.SourceResolver = name =>
+            {
+                asked.Enqueue(name);
+                return name == "program/notepad++" ? source : null;
+            };
+            using (var client = CreateClient("camera:secret"))
+            {
+                for (var i = 0; i < 2; i++)
+                {
+                    using (var response = await OpenAsync(client, "program/notepad%2B%2B").ConfigureAwait(false))
+                    using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                    {
+                        Assert.That(ReadPart(stream), Is.EqualTo(source.Image));
+                        Assert.That(server.SourceNames, Is.EqualTo(new[] { "screen/1" }));
+                        Assert.That(server.GetViewerCount("program/notepad++"), Is.EqualTo(1));
+                    }
+                    Assert.That(() => server.GetViewerCount("program/notepad++"), Is.Zero.After(WaitMilliseconds, 20));
+                    await Task.Delay(100).ConfigureAwait(false);
+                }
+                using (var response = await OpenAsync(client, "program/other").ConfigureAwait(false))
+                {
+                    Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+                }
+            }
+            Assert.That(asked, Is.EqualTo(new[] { "program/notepad++", "program/notepad++", "program/other" }));
+        }
+
+        [Test]
+        public async Task ANameIsNotResolvedWithoutThePassword()
+        {
+            var asked = false;
+            server.SourceResolver = name => { asked = true; return source; };
+            using (var client = CreateClient("camera:wrong"))
+            using (var response = await OpenAsync(client, "program/notepad").ConfigureAwait(false))
+            {
+                Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized));
+            }
+            Assert.That(asked, Is.False);
+        }
+
+        [Test]
         public void TheSettingsAreChecked()
         {
             Assert.That(() => new MjpegServer("camera", String.Empty), Throws.ArgumentException);

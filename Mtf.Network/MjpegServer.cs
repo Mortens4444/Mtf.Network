@@ -65,10 +65,17 @@ namespace Mtf.Network
         /// <summary>Images per second of every source. A source that is slower than this gives as many as it can.</summary>
         public int FPS { get; set; } = DefaultFps;
 
+        /// <summary>
+        /// Gives the image source of a name that was not added (null: there is none, the client gets 404), so sources can be made when somebody asks for them.
+        /// The source is forgotten when its last viewer leaves. The name comes from the client: it can hold any characters.
+        /// </summary>
+        public Func<string, IImageSource> SourceResolver { get; set; }
+
         /// <summary>The port it listens on, after <see cref="Start"/>.</summary>
         public int ListenerPort => ((IPEndPoint)listener.LocalEndpoint).Port;
 
-        public IReadOnlyCollection<string> SourceNames => feeds.Keys.OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList();
+        /// <summary>The names of the added sources.</summary>
+        public IReadOnlyCollection<string> SourceNames => feeds.Where(feed => !feed.Value.IsTemporary).Select(feed => feed.Key).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList();
 
         /// <param name="name">Its path in the URL, e.g. "screen/1": letters, digits, and the characters / - _ . are allowed.</param>
         /// <param name="imageSource">Images that are not JPEG are converted.</param>
@@ -184,14 +191,25 @@ namespace Mtf.Network
                         return;
                     }
 
-                    var name = requestLine[1].Split('?')[0].TrimStart('/');
-                    if (!feeds.TryGetValue(name, out var feed))
+                    var name = Uri.UnescapeDataString(requestLine[1].Split('?')[0]).TrimStart('/');
+                    var feed = GetFeed(name);
+                    if (feed == null)
                     {
                         await AnswerAsync(stream, "404 Not Found", String.Empty, token).ConfigureAwait(false);
                         return;
                     }
 
-                    await ServeFeedAsync(stream, feed, token).ConfigureAwait(false);
+                    try
+                    {
+                        await ServeFeedAsync(stream, feed, token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        if (feed.IsTemporary && feed.Viewers == 0)
+                        {
+                            _ = ((ICollection<KeyValuePair<string, Feed>>)feeds).Remove(new KeyValuePair<string, Feed>(name, feed));
+                        }
+                    }
                 }
                 catch (Exception ex) when (ex is IOException || ex is SocketException || ex is ObjectDisposedException || ex is OperationCanceledException)
                 {
@@ -202,6 +220,17 @@ namespace Mtf.Network
                     OnErrorOccurred(ex);
                 }
             }
+        }
+
+        private Feed GetFeed(string name)
+        {
+            if (feeds.TryGetValue(name, out var feed))
+            {
+                return feed;
+            }
+
+            var source = SourceResolver?.Invoke(name);
+            return source == null ? null : feeds.GetOrAdd(name, new Feed(source, true));
         }
 
         private async Task ServeFeedAsync(NetworkStream stream, Feed feed, CancellationToken token)
@@ -394,12 +423,16 @@ namespace Mtf.Network
             private byte[] frame;
             private bool capturing;
 
-            public Feed(IImageSource source)
+            public Feed(IImageSource source, bool isTemporary = false)
             {
                 Source = source;
+                IsTemporary = isTemporary;
             }
 
             public IImageSource Source { get; }
+
+            /// <summary>Made by <see cref="SourceResolver"/>.</summary>
+            public bool IsTemporary { get; }
 
             public int Viewers { get; private set; }
 

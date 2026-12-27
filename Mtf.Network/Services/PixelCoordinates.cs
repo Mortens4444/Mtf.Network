@@ -11,10 +11,21 @@ namespace Mtf.Network.Services
         private readonly IntPtr previousContext;
 
         public PixelCoordinates()
+            : this(() => WinAPI.PerMonitorAwareV2)
+        {
+        }
+
+        /// <summary>The coordinates the program of this window works with. Windows enlarges the picture of a program that does not know about scaling.</summary>
+        public PixelCoordinates(IntPtr window)
+            : this(() => WinAPI.GetWindowDpiAwarenessContext(window))
+        {
+        }
+
+        private PixelCoordinates(Func<IntPtr> getContext)
         {
             try
             {
-                previousContext = WinAPI.SetThreadDpiAwarenessContext(WinAPI.PerMonitorAwareV2);
+                previousContext = WinAPI.SetThreadDpiAwarenessContext(getContext());
             }
             catch (EntryPointNotFoundException)
             {

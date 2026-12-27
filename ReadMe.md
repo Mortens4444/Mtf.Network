@@ -263,6 +263,12 @@ server.AddSource("screens", new ScreenCameraImageSource { MaxWidth = 1920 });   
 server.Start();                                                                 // http://127.0.0.1:4447/screen/1, http://127.0.0.1:4447/screens
 ```
 
+`ProgramWindowImageSource` is the window of one program, by name or by process id, also when other windows cover it. With `SourceResolver` a source can be made when somebody asks for it:
+
+```csharp
+server.SourceResolver = name => name == "program/notepad" ? new ProgramWindowImageSource("notepad") : null;     // null: 404
+```
+
 The password is checked with HTTP Basic authentication and the connection is not encrypted, as with most IP cameras: use it on the same computer or in a trusted network. It has to run on the desktop of a user, a Windows service has no screens.
 
 ### 1. A certificate for the server
