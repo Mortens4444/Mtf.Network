@@ -263,6 +263,12 @@ server.AddSource("screens", new ScreenCameraImageSource { MaxWidth = 1920 });   
 server.Start();                                                                 // http://127.0.0.1:4447/screen/1, http://127.0.0.1:4447/screens
 ```
 
+`AddContent` serves something else without an end with the same password, e.g. the sound of the computer: an `IContentReader` gives it piece by piece, every client has its own one.
+
+```csharp
+server.AddContent("sound", "audio/wav", () => new MySoundReader());             // http://127.0.0.1:4447/sound
+```
+
 `ProgramWindowImageSource` is the window of one program, by name or by process id, also when other windows cover it. With `SourceResolver` a source can be made when somebody asks for it:
 
 ```csharp

@@ -210,6 +210,67 @@ namespace Mtf.Network.UnitTest
         }
 
         [Test]
+        public async Task AnotherContentIsServedUntilItsClientLeaves()
+        {
+            var readers = new ConcurrentQueue<TestReader>();
+            server.AddContent("sound", "audio/wav", () =>
+            {
+                var reader = new TestReader(Int32.MaxValue);
+                readers.Enqueue(reader);
+                return reader;
+            });
+
+            using (var client = CreateClient("camera:wrong"))
+            using (var response = await OpenAsync(client, "sound").ConfigureAwait(false))
+            {
+                Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.Unauthorized));
+                Assert.That(readers, Is.Empty);
+            }
+
+            using (var client = CreateClient("camera:secret"))
+            using (var response = await OpenAsync(client, "Sound").ConfigureAwait(false))
+            {
+                Assert.That(response.Content.Headers.ContentType.ToString(), Is.EqualTo("audio/wav"));
+                using (var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                {
+                    var bytes = new byte[6];
+                    for (var count = 0; count < bytes.Length;)
+                    {
+                        count += await stream.ReadAsync(bytes, count, bytes.Length - count).ConfigureAwait(false);
+                    }
+                    Assert.That(bytes, Is.EqualTo(new byte[] { 1, 1, 2, 2, 3, 3 }));
+                }
+            }
+
+            Assert.That(readers.TryDequeue(out var opened), Is.True);
+            Assert.That(() => opened.IsDisposed, Is.True.After(WaitMilliseconds, 20));
+            Assert.That(opened.WasReadingWhenDisposed, Is.False);
+            Assert.That(errors, Is.Empty);
+        }
+
+        [Test]
+        public async Task AContentThatEndsClosesTheConnection()
+        {
+            server.AddContent("sound", "audio/wav", () => new TestReader(2));
+
+            using (var client = CreateClient("camera:secret"))
+            {
+                Assert.That(await client.GetByteArrayAsync($"http://127.0.0.1:{server.ListenerPort}/sound").ConfigureAwait(false), Is.EqualTo(new byte[] { 1, 1, 2, 2 }));
+            }
+        }
+
+        [Test]
+        public void ANameIsUsedOnlyOnce()
+        {
+            server.AddContent("sound", "audio/wav", () => new TestReader(1));
+
+            Assert.That(() => server.AddContent("SOUND", "audio/wav", () => new TestReader(1)), Throws.ArgumentException);
+            Assert.That(() => server.AddContent("screen/1", "audio/wav", () => new TestReader(1)), Throws.ArgumentException);
+            Assert.That(() => server.AddSource("sound", source), Throws.ArgumentException);
+            Assert.That(() => server.AddContent("other", "audio/wav\r\nX: 1", () => new TestReader(1)), Throws.ArgumentException);
+        }
+
+        [Test]
         public void TheSettingsAreChecked()
         {
             Assert.That(() => new MjpegServer("camera", String.Empty), Throws.ArgumentException);
@@ -265,6 +326,43 @@ namespace Mtf.Network.UnitTest
                     return line.ToString().TrimEnd('\r');
                 }
                 _ = line.Append((char)value);
+            }
+        }
+
+        /// <summary>Two bytes at a time: 1 1, 2 2...</summary>
+        private sealed class TestReader : IContentReader
+        {
+            private readonly int pieces;
+            private int count;
+            private volatile bool reading;
+
+            public TestReader(int pieces)
+            {
+                this.pieces = pieces;
+            }
+
+            public volatile bool IsDisposed;
+
+            public volatile bool WasReadingWhenDisposed;
+
+            public async Task<byte[]> ReadAsync(CancellationToken cancellationToken)
+            {
+                reading = true;
+                try
+                {
+                    await Task.Delay(5, cancellationToken).ConfigureAwait(false);
+                    return count++ < pieces ? new[] { (byte)count, (byte)count } : null;
+                }
+                finally
+                {
+                    reading = false;
+                }
+            }
+
+            public void Dispose()
+            {
+                WasReadingWhenDisposed = reading;
+                IsDisposed = true;
             }
         }
 

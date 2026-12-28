@@ -23,6 +23,7 @@ namespace Mtf.Network
     /// <item>The connection is not encrypted, like the one of most IP cameras: others who see the network traffic can see the images and the password.
     /// So by default only the programs of this computer can connect. Do not use a password that protects something else too.</item>
     /// <item>A source is captured only while somebody watches it, and once for all of its viewers. A slow viewer skips images instead of falling behind.</item>
+    /// <item>It can serve other contents without an end too, with the same password (<see cref="AddContent"/>), e.g. a sound.</item>
     /// </list>
     /// </summary>
     public sealed class MjpegServer : IDisposable
@@ -38,6 +39,7 @@ namespace Mtf.Network
         private readonly byte[] expectedCredentials;
         private readonly TcpListener listener;
         private readonly ConcurrentDictionary<string, Feed> feeds = new ConcurrentDictionary<string, Feed>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, Content> contents = new ConcurrentDictionary<string, Content>(StringComparer.OrdinalIgnoreCase);
         private readonly CancellationTokenSource cancellationTokenSource = new CancellationTokenSource();
         private int started;
         private int disposed;
@@ -81,7 +83,7 @@ namespace Mtf.Network
         /// <param name="imageSource">Images that are not JPEG are converted.</param>
         public void AddSource(string name, IImageSource imageSource)
         {
-            if (String.IsNullOrEmpty(name) || !name.All(IsNameCharacter) || name[0] == '/')
+            if (!IsName(name))
             {
                 throw new ArgumentException($"'{name}' cannot be the name of an image source.", nameof(name));
             }
@@ -89,9 +91,33 @@ namespace Mtf.Network
             {
                 throw new ArgumentNullException(nameof(imageSource));
             }
-            if (!feeds.TryAdd(name, new Feed(imageSource)))
+            if (contents.ContainsKey(name) || !feeds.TryAdd(name, new Feed(imageSource)))
             {
                 throw new ArgumentException($"There is an image source named '{name}' already.", nameof(name));
+            }
+        }
+
+        /// <summary>Serves something else than images: <c>GET /name</c> answers with the pieces of a new reader until the client leaves or the reader ends.</summary>
+        /// <param name="name">Its path in the URL, like the one of an image source.</param>
+        /// <param name="contentType">For example "audio/wav".</param>
+        /// <param name="open">Called for every client; its reader is disposed when the client leaves.</param>
+        public void AddContent(string name, string contentType, Func<IContentReader> open)
+        {
+            if (!IsName(name))
+            {
+                throw new ArgumentException($"'{name}' cannot be the name of a content.", nameof(name));
+            }
+            if (String.IsNullOrEmpty(contentType) || contentType.Any(Char.IsControl))
+            {
+                throw new ArgumentException("A content type is needed.", nameof(contentType));
+            }
+            if (open == null)
+            {
+                throw new ArgumentNullException(nameof(open));
+            }
+            if (feeds.ContainsKey(name) || !contents.TryAdd(name, new Content(contentType, open)))
+            {
+                throw new ArgumentException($"'{name}' is served already.", nameof(name));
             }
         }
 
@@ -121,6 +147,11 @@ namespace Mtf.Network
             // The token source is not disposed: the connections that are just ending still use it. It holds nothing that has to be released.
             cancellationTokenSource.Cancel();
             listener.Stop();
+        }
+
+        private static bool IsName(string name)
+        {
+            return !String.IsNullOrEmpty(name) && name.All(IsNameCharacter) && name[0] != '/';
         }
 
         private static bool IsNameCharacter(char character)
@@ -192,6 +223,12 @@ namespace Mtf.Network
                     }
 
                     var name = Uri.UnescapeDataString(requestLine[1].Split('?')[0]).TrimStart('/');
+                    if (contents.TryGetValue(name, out var content))
+                    {
+                        await ServeContentAsync(stream, content, token).ConfigureAwait(false);
+                        return;
+                    }
+
                     var feed = GetFeed(name);
                     if (feed == null)
                     {
@@ -231,6 +268,38 @@ namespace Mtf.Network
 
             var source = SourceResolver?.Invoke(name);
             return source == null ? null : feeds.GetOrAdd(name, new Feed(source, true));
+        }
+
+        private static async Task ServeContentAsync(NetworkStream stream, Content content, CancellationToken token)
+        {
+            using (var leaving = CancellationTokenSource.CreateLinkedTokenSource(token))
+            using (var reader = content.Open())
+            {
+                if (!await WriteAsync(stream, Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: {content.ContentType}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"), token).ConfigureAwait(false))
+                {
+                    return;
+                }
+
+                // The client sends nothing more: a completed read means that it closed the connection.
+                var closed = stream.ReadAsync(new byte[1], 0, 1, token);
+                while (true)
+                {
+                    var reading = reader.ReadAsync(leaving.Token);
+                    if (await Task.WhenAny(reading, closed).ConfigureAwait(false) == closed)
+                    {
+                        // The reader is not disposed while it reads.
+                        leaving.Cancel();
+                        await reading.ConfigureAwait(false);
+                        return;
+                    }
+
+                    var piece = await reading.ConfigureAwait(false);
+                    if (piece == null || piece.Length == 0 || !await WriteAsync(stream, piece, token).ConfigureAwait(false))
+                    {
+                        return;
+                    }
+                }
+            }
         }
 
         private async Task ServeFeedAsync(NetworkStream stream, Feed feed, CancellationToken token)
@@ -413,6 +482,19 @@ namespace Mtf.Network
         private void OnErrorOccurred(Exception exception)
         {
             ErrorOccurred?.Invoke(this, new ExceptionEventArgs(exception));
+        }
+
+        private sealed class Content
+        {
+            public Content(string contentType, Func<IContentReader> open)
+            {
+                ContentType = contentType;
+                Open = open;
+            }
+
+            public string ContentType { get; }
+
+            public Func<IContentReader> Open { get; }
         }
 
         /// <summary>The newest image of a source, and the number of its viewers.</summary>
