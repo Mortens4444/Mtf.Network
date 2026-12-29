@@ -1,6 +1,9 @@
 using NUnit.Framework;
 using System;
+using System.Linq;
+using System.Net;
 using System.Net.Sockets;
+using System.Threading;
 
 namespace Mtf.Network.UnitTest
 {
@@ -40,6 +43,26 @@ namespace Mtf.Network.UnitTest
 
                 Assert.That(socket.ReceiveBufferSize, Is.EqualTo(16384));
                 Assert.That(socket.SendBufferSize, Is.EqualTo(16384));
+            }
+        }
+
+        [Test]
+        public void ConnectionsHaveLargeBuffersOnBothSides()
+        {
+            using (var server = new Server(ipAddress: IPAddress.Loopback))
+            {
+                server.Start();
+                using (var client = new Client(server))
+                {
+                    client.Connect();
+                    Assert.That(SpinWait.SpinUntil(() => server.ConnectedClients.Count == 1, 5000), Is.True);
+
+                    foreach (var socket in new[] { client.Socket, server.ConnectedClients.First().Key })
+                    {
+                        Assert.That(socket.ReceiveBufferSize, Is.GreaterThanOrEqualTo(Constants.SocketBufferSize));
+                        Assert.That(socket.SendBufferSize, Is.GreaterThanOrEqualTo(Constants.SocketBufferSize));
+                    }
+                }
             }
         }
     }

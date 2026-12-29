@@ -16,7 +16,7 @@ namespace Mtf.Network
             socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.SendTimeout, value);
         }
 
-        public static void SetBufferSize(Socket socket, int bufferSize = Constants.MaxBufferSize)
+        public static void SetBufferSize(Socket socket, int bufferSize = Constants.SocketBufferSize)
         {
             if (socket == null)
             {

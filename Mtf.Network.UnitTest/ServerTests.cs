@@ -119,7 +119,7 @@ namespace Mtf.Network.UnitTest
                         client.Connect();
                         SpinWait.SpinUntil(() => server.ConnectedClients.Count > 0, 5000);
 
-                        // SendBufferSize is large (Constants.MaxBufferSize by default via SetBufferSize),
+                        // SendBufferSize is large (Constants.SocketBufferSize by default via SetBufferSize),
                         // so force a small buffer to guarantee the data splits into multiple chunks.
                         server.Socket.SendBufferSize = 8;
                         var data = Encoding.UTF8.GetBytes("0123456789ABCDEF");
